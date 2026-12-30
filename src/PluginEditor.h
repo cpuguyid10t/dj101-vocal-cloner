@@ -176,6 +176,7 @@ private:
     juce::TextEditor apiKeyEditor;
     juce::ToggleButton showKeyToggle { "Show" };
     juce::TextButton refreshVoicesButton { "Refresh Voices" };
+    juce::TextButton uploadVoiceButton { "Upload / Train" };
     juce::ComboBox voiceModelBox;
     juce::TextEditor manualVoiceIdEditor;
     juce::TextEditor customUrlEditor;

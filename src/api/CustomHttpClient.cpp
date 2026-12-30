@@ -4,27 +4,29 @@
 namespace vocalcloner
 {
 
+juce::String CustomHttpClient::deriveBaseUrl (const juce::String& endpointUrl)
+{
+    auto clean = endpointUrl.trim();
+    while (clean.endsWithChar ('/'))
+        clean = clean.dropLastCharacters (1);
+    if (clean.endsWithIgnoreCase ("/convert"))
+        clean = clean.dropLastCharacters (8);
+    while (clean.endsWithChar ('/'))
+        clean = clean.dropLastCharacters (1);
+    return clean;
+}
+
 VoiceListResult CustomHttpClient::fetchVoices (const juce::String& apiKey, const juce::String& baseUrl)
 {
     VoiceListResult result;
-    auto urlStr = baseUrl.trim();
-    if (urlStr.isEmpty())
+    const auto root = deriveBaseUrl (baseUrl);
+    if (root.isEmpty())
     {
-        result.errorMessage = "Enter a Custom Endpoint URL first.";
+        result.errorMessage = "Enter your Modal or Custom Endpoint URL first.";
         return result;
     }
 
-    // Attempt optional GET <base>/voices if endpoint ends with /convert
-    juce::String voicesUrl = urlStr;
-    if (voicesUrl.endsWith ("/convert"))
-        voicesUrl = voicesUrl.dropLastCharacters (8) + "/voices";
-    else
-    {
-        while (voicesUrl.endsWithChar ('/'))
-            voicesUrl = voicesUrl.dropLastCharacters (1);
-        voicesUrl += "/voices";
-    }
-
+    const juce::String voicesUrl = root + "/voices";
     juce::String headers = "Accept: application/json";
     if (apiKey.trim().isNotEmpty())
         headers += "\r\nAuthorization: Bearer " + apiKey.trim();
@@ -32,24 +34,33 @@ VoiceListResult CustomHttpClient::fetchVoices (const juce::String& apiKey, const
     int statusCode = 0;
     auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                     .withExtraHeaders (headers)
-                    .withConnectionTimeoutMs (10000)
+                    .withConnectionTimeoutMs (15000)
                     .withStatusCode (&statusCode);
 
     auto stream = juce::URL (voicesUrl).createInputStream (opts);
-    if (stream == nullptr || statusCode < 200 || statusCode >= 300)
+    if (stream == nullptr)
     {
-        // Graceful fallback: custom endpoints often just use a manual voice ID
-        VoiceInfo defaultVoice;
-        defaultVoice.id = "default";
-        defaultVoice.name = "Default Custom Voice";
-        defaultVoice.category = "Custom";
-        result.voices.push_back (defaultVoice);
-        result.success = true;
+        result.errorMessage = "Could not connect to " + voicesUrl;
         return result;
     }
 
     juce::MemoryBlock body;
     stream->readIntoMemoryBlock (body);
+    result.httpStatus = statusCode;
+
+    if (statusCode == 401 || statusCode == 403)
+    {
+        result.errorMessage = "Server rejected the API token (HTTP " + juce::String (statusCode) + ").";
+        return result;
+    }
+    if (statusCode < 200 || statusCode >= 300)
+    {
+        // Graceful fallback for simple custom endpoints that only expose /convert
+        result.voices.push_back ({ "default", "Default Custom Voice", "Custom", true });
+        result.success = true;
+        return result;
+    }
+
     const auto parsed = juce::JSON::parse (body.toString());
 
     auto parseArray = [&] (const juce::Array<juce::var>* arr)
@@ -66,14 +77,14 @@ VoiceListResult CustomHttpClient::fetchVoices (const juce::String& apiKey, const
                 info.name = obj->getProperty ("name").toString();
                 if (info.name.isEmpty()) info.name = obj->getProperty ("title").toString();
                 if (info.name.isEmpty()) info.name = info.id;
-                info.category = "Custom";
+                info.category = "RVC v2";
                 info.isCustomClone = true;
                 if (info.id.isNotEmpty())
                     result.voices.push_back (std::move (info));
             }
             else if (item.isString())
             {
-                result.voices.push_back ({ item.toString(), item.toString(), "Custom", true });
+                result.voices.push_back ({ item.toString(), item.toString(), "RVC v2", true });
             }
         }
     };
@@ -84,10 +95,6 @@ VoiceListResult CustomHttpClient::fetchVoices (const juce::String& apiKey, const
         parseArray (obj->getProperty ("voices").getArray() != nullptr ? obj->getProperty ("voices").getArray()
                                                                       : obj->getProperty ("data").getArray());
 
-    if (result.voices.empty())
-        result.voices.push_back ({ "default", "Default Custom Voice", "Custom", true });
-
-    result.httpStatus = statusCode;
     result.success = true;
     return result;
 }
@@ -97,10 +104,10 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
     ConversionResult result;
     result.sampleRate = request.sampleRate;
 
-    const auto endpoint = request.baseUrl.trim();
-    if (endpoint.isEmpty())
+    const auto root = deriveBaseUrl (request.baseUrl);
+    if (root.isEmpty())
     {
-        result.errorMessage = "Custom HTTP Endpoint URL is empty.";
+        result.errorMessage = "Modal / Custom Endpoint URL is empty.";
         return result;
     }
     if (request.inputAudio == nullptr || request.inputAudio->getNumSamples() <= 0)
@@ -109,8 +116,12 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
         return result;
     }
 
+    const auto endpoint = request.baseUrl.trim().endsWithIgnoreCase ("/convert")
+                              ? request.baseUrl.trim()
+                              : (root + "/convert");
+
     if (request.onProgress)
-        request.onProgress ("Encoding WAV for Custom Endpoint...");
+        request.onProgress ("Encoding WAV for Modal RVC v2...");
 
     juce::MemoryBlock wavBytes;
     juce::String encodeErr;
@@ -128,7 +139,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
     form.addField ("remove_background_noise", request.removeBackgroundNoise ? "true" : "false");
 
     if (request.onProgress)
-        request.onProgress ("Sending vocal to Custom Endpoint...");
+        request.onProgress ("Running RVC v2 inference on Modal GPU...");
 
     juce::String headers = form.getContentTypeHeader() + "\r\nAccept: audio/wav, audio/mpeg, application/json";
     if (request.apiKey.trim().isNotEmpty())
@@ -139,7 +150,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
     auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                     .withHttpRequestCmd ("POST")
                     .withExtraHeaders (headers)
-                    .withConnectionTimeoutMs (120000)
+                    .withConnectionTimeoutMs (180000)
                     .withStatusCode (&statusCode)
                     .withResponseHeaders (&respHeaders)
                     .withNumRedirectsToFollow (3);
@@ -147,7 +158,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
     auto stream = juce::URL (endpoint).withPOSTData (form.finalize()).createInputStream (opts);
     if (stream == nullptr)
     {
-        result.errorMessage = "Could not connect to Custom Endpoint: " + endpoint;
+        result.errorMessage = "Could not connect to endpoint: " + endpoint;
         return result;
     }
 
@@ -157,7 +168,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
 
     if (statusCode < 200 || statusCode >= 300)
     {
-        result.errorMessage = "Custom endpoint failed (HTTP " + juce::String (statusCode) + "): " + respData.toString().substring (0, 220);
+        result.errorMessage = "Modal/Custom conversion failed (HTTP " + juce::String (statusCode) + "): " + respData.toString().substring (0, 220);
         return result;
     }
 
@@ -198,6 +209,163 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
     }
 
     result.success = true;
+    return result;
+}
+
+VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiKey,
+                                                        const juce::String& endpointUrl,
+                                                        const juce::String& voiceName,
+                                                        const juce::File& sourceFile,
+                                                        int epochs,
+                                                        std::atomic<bool>* cancelFlag,
+                                                        std::function<void (const juce::String&)> onProgress)
+{
+    VoiceUploadResult result;
+    const auto root = deriveBaseUrl (endpointUrl);
+    if (root.isEmpty())
+    {
+        result.message = "Enter your Modal endpoint URL first.";
+        return result;
+    }
+    if (! sourceFile.existsAsFile())
+    {
+        result.message = "Selected file does not exist.";
+        return result;
+    }
+
+    if (onProgress)
+        onProgress ("Reading " + sourceFile.getFileName() + "...");
+
+    juce::MemoryBlock fileBytes;
+    if (! sourceFile.loadFileAsData (fileBytes) || fileBytes.getSize() == 0)
+    {
+        result.message = "Failed to read file: " + sourceFile.getFileName();
+        return result;
+    }
+
+    const auto ext = sourceFile.getFileExtension().toLowerCase();
+    juce::String mime = "application/octet-stream";
+    if (ext == ".wav") mime = "audio/wav";
+    else if (ext == ".mp3") mime = "audio/mpeg";
+    else if (ext == ".flac") mime = "audio/flac";
+    else if (ext == ".zip") mime = "application/zip";
+
+    MultipartFormBuilder form;
+    form.addField ("voice_name", voiceName.trim().isNotEmpty() ? voiceName.trim() : sourceFile.getFileNameWithoutExtension());
+    form.addField ("epochs", juce::String (juce::jlimit (20, 600, epochs)));
+    form.addField ("sample_rate", "40000");
+    form.addFile ("file", sourceFile.getFileName(), mime, fileBytes);
+
+    if (onProgress)
+        onProgress ("Uploading " + sourceFile.getFileName() + " to Modal RVC server...");
+
+    juce::String headers = form.getContentTypeHeader() + "\r\nAccept: application/json";
+    if (apiKey.trim().isNotEmpty())
+        headers += "\r\nAuthorization: Bearer " + apiKey.trim();
+
+    int statusCode = 0;
+    auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                    .withHttpRequestCmd ("POST")
+                    .withExtraHeaders (headers)
+                    .withConnectionTimeoutMs (180000)
+                    .withStatusCode (&statusCode)
+                    .withNumRedirectsToFollow (3);
+
+    auto stream = juce::URL (root + "/voices/upload").withPOSTData (form.finalize()).createInputStream (opts);
+    if (stream == nullptr)
+    {
+        result.message = "Could not connect to " + root + "/voices/upload";
+        return result;
+    }
+
+    juce::MemoryBlock respBody;
+    stream->readIntoMemoryBlock (respBody);
+    result.httpStatus = statusCode;
+
+    if (statusCode < 200 || statusCode >= 300)
+    {
+        result.message = "Upload failed (HTTP " + juce::String (statusCode) + "): " + respBody.toString().substring (0, 220);
+        return result;
+    }
+
+    const auto parsed = juce::JSON::parse (respBody.toString());
+    auto* obj = parsed.getDynamicObject();
+    if (obj == nullptr)
+    {
+        result.message = "Invalid JSON response from Modal server.";
+        return result;
+    }
+
+    const auto status = obj->getProperty ("status").toString().toLowerCase();
+    result.voiceId = obj->getProperty ("voice_id").toString();
+    result.voiceName = obj->getProperty ("name").toString();
+    if (result.voiceName.isEmpty()) result.voiceName = result.voiceId;
+    result.jobId = obj->getProperty ("job_id").toString();
+    result.message = obj->getProperty ("message").toString();
+
+    if (status == "ready")
+    {
+        result.success = true;
+        result.trainedOnGpu = false;
+        return result;
+    }
+
+    if (status == "training" && result.jobId.isNotEmpty())
+    {
+        result.trainedOnGpu = true;
+        juce::String pollHeaders = "Accept: application/json";
+        if (apiKey.trim().isNotEmpty())
+            pollHeaders += "\r\nAuthorization: Bearer " + apiKey.trim();
+
+        // Poll async A10 GPU training job (up to 45 min, every 4 seconds)
+        for (int poll = 0; poll < 675; ++poll)
+        {
+            if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
+            {
+                result.message = "Stopped watching training (job " + result.jobId + " continues on Modal; click Refresh Voices later).";
+                return result;
+            }
+
+            int pStatus = 0;
+            auto pStream = juce::URL (root + "/train/" + result.jobId).createInputStream (
+                juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                    .withExtraHeaders (pollHeaders)
+                    .withConnectionTimeoutMs (20000)
+                    .withStatusCode (&pStatus));
+
+            if (pStream != nullptr && pStatus >= 200 && pStatus < 300)
+            {
+                juce::MemoryBlock pBody;
+                pStream->readIntoMemoryBlock (pBody);
+                if (auto* pObj = juce::JSON::parse (pBody.toString()).getDynamicObject())
+                {
+                    const auto jStatus = pObj->getProperty ("status").toString().toLowerCase();
+                    const auto stage = pObj->getProperty ("stage").toString();
+                    if (jStatus == "ready")
+                    {
+                        result.success = true;
+                        result.message = "Trained RVC v2 voice '" + result.voiceName + "' on Modal GPU!";
+                        return result;
+                    }
+                    if (jStatus == "failed")
+                    {
+                        const auto err = pObj->getProperty ("error").toString();
+                        result.message = "Modal training failed: " + (err.isNotEmpty() ? err : stage);
+                        return result;
+                    }
+                    if (onProgress && stage.isNotEmpty())
+                        onProgress ("Modal RVC Train: " + stage);
+                }
+            }
+
+            juce::Thread::sleep (4000);
+        }
+
+        result.message = "Training is still running on Modal (job " + result.jobId + "). Click Refresh Voices when ready.";
+        return result;
+    }
+
+    result.message = result.message.isNotEmpty() ? result.message : "Unexpected upload response status: " + status;
     return result;
 }
 

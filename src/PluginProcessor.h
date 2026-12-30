@@ -24,6 +24,7 @@ public:
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    using AudioProcessor::processBlock;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -80,6 +81,7 @@ public:
 
     void previewPitchCorrectionAsync (int clipId);
     void convertClipAsync (int clipId);
+    void uploadOrTrainCustomVoiceAsync (const juce::String& voiceName, const juce::File& file, int epochs = 200);
     void cancelActiveJob();
     void refreshVoicesAsync();
 

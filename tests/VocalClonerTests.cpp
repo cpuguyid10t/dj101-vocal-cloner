@@ -1,3 +1,4 @@
+#include "api/CustomHttpClient.h"
 #include "api/ElevenLabsClient.h"
 #include "api/KitsAiClient.h"
 #include "api/VoiceProvider.h"
@@ -274,6 +275,10 @@ void testApiParsingAndMultipart()
     const auto payload = form.finalize().toString();
     check (payload.contains ("name=\"voiceModelId\"") && payload.contains ("filename=\"take.wav\"") && payload.contains ("RIFFDATA"),
            "MultipartFormBuilder generates valid RFC 7578 multipart payload");
+
+    check (CustomHttpClient::deriveBaseUrl ("https://myuser--dj101.modal.run/convert/") == "https://myuser--dj101.modal.run"
+           && CustomHttpClient::deriveBaseUrl ("https://myuser--dj101.modal.run/") == "https://myuser--dj101.modal.run",
+           "CustomHttpClient::deriveBaseUrl normalizes Modal endpoint URLs");
 }
 } // namespace
 

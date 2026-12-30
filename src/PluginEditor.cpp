@@ -706,12 +706,12 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
 
     providerBox.addItem ("Kits AI (Singing)", 1);
     providerBox.addItem ("ElevenLabs", 2);
-    providerBox.addItem ("Custom HTTP", 3);
+    providerBox.addItem ("Modal RVC v2 / Custom HTTP", 3);
     providerBox.onChange = [this]() { updateProviderFields(); };
     addAndMakeVisible (providerBox);
 
     apiKeyEditor.setPasswordCharacter (0x2022);
-    apiKeyEditor.setTextToShowWhenEmpty ("Paste API key here...", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
+    apiKeyEditor.setTextToShowWhenEmpty ("Paste API key / Modal token...", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
     apiKeyEditor.onFocusLost = [this]() { audioProcessor.setActiveApiKey (apiKeyEditor.getText()); };
     apiKeyEditor.onReturnKey = [this]() { audioProcessor.setActiveApiKey (apiKeyEditor.getText()); };
     addAndMakeVisible (apiKeyEditor);
@@ -736,6 +736,59 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     };
     addAndMakeVisible (refreshVoicesButton);
 
+    uploadVoiceButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kInTuneGreen.darker (0.45f));
+    uploadVoiceButton.setTooltip ("Upload a trained .pth/.zip RVC model or a dry singing .wav to train on Modal GPU");
+    uploadVoiceButton.onClick = [this]()
+    {
+        audioProcessor.setActiveApiKey (apiKeyEditor.getText());
+        audioProcessor.getUserConfig().customEndpointUrl = customUrlEditor.getText().trim();
+        audioProcessor.saveUserConfig();
+
+        fileChooser = std::make_unique<juce::FileChooser> (
+            "Select RVC Model (.pth/.zip) or Dry Vocal Dataset (.wav/.mp3/.flac) to Train on Modal",
+            juce::File {},
+            "*.pth;*.zip;*.wav;*.mp3;*.flac");
+
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      const auto selected = fc.getResult();
+                                      if (! selected.existsAsFile())
+                                          return;
+
+                                      const auto ext = selected.getFileExtension().toLowerCase();
+                                      const auto defaultName = selected.getFileNameWithoutExtension();
+
+                                      if (ext == ".pth" || ext == ".zip")
+                                      {
+                                          audioProcessor.uploadOrTrainCustomVoiceAsync (defaultName, selected, 200);
+                                          return;
+                                      }
+
+                                      auto* aw = new juce::AlertWindow (
+                                          "Train RVC v2 Voice on Modal GPU",
+                                          "Upload \"" + selected.getFileName() + "\" to train a new singing voice model on your Modal A10 GPU.",
+                                          juce::MessageBoxIconType::NoIcon);
+                                      aw->addTextEditor ("voiceName", defaultName, "Voice Name:");
+                                      aw->addTextEditor ("epochs", "200", "Epochs (20-600):");
+                                      aw->addButton ("Start Training", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                                      aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                                      aw->enterModalState (true, juce::ModalCallbackFunction::create ([this, aw, selected, defaultName] (int r)
+                                      {
+                                          std::unique_ptr<juce::AlertWindow> owned (aw);
+                                          if (r == 1)
+                                          {
+                                              const auto name = owned->getTextEditorContents ("voiceName").trim();
+                                              const int epochs = juce::jlimit (20, 600, owned->getTextEditorContents ("epochs").getIntValue());
+                                              audioProcessor.uploadOrTrainCustomVoiceAsync (name.isNotEmpty() ? name : defaultName,
+                                                                                            selected,
+                                                                                            epochs > 0 ? epochs : 200);
+                                          }
+                                      }));
+                                  });
+    };
+    addAndMakeVisible (uploadVoiceButton);
+
     voiceModelBox.setTextWhenNothingSelected ("Click Refresh Voices or enter Voice ID...");
     voiceModelBox.onChange = [this]()
     {
@@ -758,6 +811,7 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     addAndMakeVisible (manualVoiceIdEditor);
 
     customUrlEditor.setText (audioProcessor.getUserConfig().customEndpointUrl, juce::dontSendNotification);
+    customUrlEditor.setTextToShowWhenEmpty ("https://your-app.modal.run/convert", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
     customUrlEditor.onFocusLost = [this]()
     {
         audioProcessor.getUserConfig().customEndpointUrl = customUrlEditor.getText().trim();
@@ -845,6 +899,7 @@ void VocalClonerAudioProcessorEditor::updateProviderFields()
 
     customUrlLabel.setVisible (isCustom);
     customUrlEditor.setVisible (isCustom);
+    uploadVoiceButton.setVisible (isCustom);
     expressiveToggle.setVisible (isEleven);
     modelMixSlider.setEnabled (provider == vocalcloner::ProviderType::KitsAi);
     modelMixLabel.setEnabled (provider == vocalcloner::ProviderType::KitsAi);
@@ -1176,6 +1231,11 @@ void VocalClonerAudioProcessorEditor::resized()
 
     auto manualRow = cloudInner.removeFromTop (24);
     manualVoiceIdLabel.setBounds (manualRow.removeFromLeft (78));
+    if (uploadVoiceButton.isVisible())
+    {
+        uploadVoiceButton.setBounds (manualRow.removeFromRight (106));
+        manualRow.removeFromRight (6);
+    }
     manualVoiceIdEditor.setBounds (manualRow);
     cloudInner.removeFromTop (8);
 

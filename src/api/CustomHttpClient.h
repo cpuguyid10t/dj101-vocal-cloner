@@ -5,20 +5,43 @@
 namespace vocalcloner
 {
 
+struct VoiceUploadResult
+{
+    bool success = false;
+    bool trainedOnGpu = false;
+    juce::String voiceId;
+    juce::String voiceName;
+    juce::String jobId;
+    juce::String message;
+    int httpStatus = 0;
+};
+
 /**
- * Generic HTTP voice-conversion client for self-hosted RVC / Seed-VC / RunPod / Modal endpoints.
- * Sends multipart POST with fields: audio (WAV), voice_id, pitch_shift, strength, remove_background_noise.
- * Accepts either direct WAV/MP3 bytes in the response body or JSON { "outputUrl": "..." }.
+ * HTTP voice-conversion client for Modal RVC v2 (modal_server/app.py) and custom endpoints.
+ * - GET  <base>/voices         : Lists installed & trained voices.
+ * - POST <base>/convert        : Converts multipart WAV -> WAV.
+ * - POST <base>/voices/upload  : Installs a .pth/.zip model or triggers async GPU training from a dry vocal WAV.
+ * - GET  <base>/train/{job_id} : Polls async RVC v2 GPU training status.
  */
 class CustomHttpClient final : public IVoiceProvider
 {
 public:
-    juce::String getDisplayName() const override { return "Custom HTTP (RVC / Seed-VC)"; }
+    juce::String getDisplayName() const override { return "Modal RVC v2 / Custom HTTP"; }
+
+    static juce::String deriveBaseUrl (const juce::String& endpointUrl);
 
     VoiceListResult fetchVoices (const juce::String& apiKey,
                                  const juce::String& baseUrl) override;
 
     ConversionResult convertVoice (const ConversionRequest& request) override;
+
+    VoiceUploadResult uploadOrTrainVoice (const juce::String& apiKey,
+                                          const juce::String& endpointUrl,
+                                          const juce::String& voiceName,
+                                          const juce::File& sourceFile,
+                                          int epochs,
+                                          std::atomic<bool>* cancelFlag,
+                                          std::function<void (const juce::String&)> onProgress);
 };
 
 } // namespace vocalcloner

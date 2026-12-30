@@ -66,7 +66,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VocalClonerAudioProcessor::c
     // Voice Conversion
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { ParamIDs::provider, 1 }, "Provider",
-        juce::StringArray { "Kits AI (Singing)", "ElevenLabs", "Custom HTTP" }, 0));
+        juce::StringArray { "Kits AI (Singing)", "ElevenLabs", "Modal RVC v2 / Custom HTTP" }, 0));
 
     params.push_back (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { ParamIDs::pitchShift, 1 }, "Pitch Shift", -12, 12, 0));
@@ -156,9 +156,9 @@ void VocalClonerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
     bool hostIsPlaying = false;
     int64_t hostSamplePos = 0;
 
-    if (auto* playHead = getPlayHead())
+    if (auto* hostPlayHead = getPlayHead())
     {
-        if (const auto pos = playHead->getPosition())
+        if (const auto pos = hostPlayHead->getPosition())
         {
             hostIsPlaying = pos->getIsPlaying();
             if (const auto s = pos->getTimeInSamples())
@@ -567,6 +567,64 @@ void VocalClonerAudioProcessor::convertClipAsync (int clipId)
             }
 
             notifyUI();
+        });
+    });
+}
+
+void VocalClonerAudioProcessor::uploadOrTrainCustomVoiceAsync (const juce::String& voiceName,
+                                                               const juce::File& file,
+                                                               int epochs)
+{
+    if (workerBusy.exchange (true, std::memory_order_acq_rel))
+        return;
+
+    cancelFlag.store (false, std::memory_order_release);
+    const auto apiKey = userConfig.customApiKey;
+    const auto endpointUrl = userConfig.customEndpointUrl;
+    auto alive = aliveFlag;
+
+    setStatus ("Uploading \"" + file.getFileName() + "\" to Modal RVC v2 server...");
+    notifyUI();
+
+    workerPool.addJob ([this, alive, apiKey, endpointUrl, voiceName, file, epochs]()
+    {
+        auto postProgress = [this, alive] (const juce::String& msg)
+        {
+            juce::MessageManager::callAsync ([this, alive, msg]()
+            {
+                if (! alive->load (std::memory_order_acquire))
+                    return;
+                setStatus (msg);
+                notifyUI();
+            });
+        };
+
+        vocalcloner::CustomHttpClient client;
+        auto res = client.uploadOrTrainVoice (apiKey, endpointUrl, voiceName, file, epochs, &cancelFlag, postProgress);
+
+        juce::MessageManager::callAsync ([this, alive, res = std::move (res)]()
+        {
+            if (! alive->load (std::memory_order_acquire))
+                return;
+
+            workerBusy.store (false, std::memory_order_release);
+
+            if (res.success)
+            {
+                if (res.voiceId.isNotEmpty())
+                {
+                    selectedVoiceId = res.voiceId;
+                    selectedVoiceName = res.voiceName.isNotEmpty() ? res.voiceName : res.voiceId;
+                }
+                setStatus (res.message.isNotEmpty() ? res.message : "Voice ready on Modal RVC v2!");
+                notifyUI();
+                refreshVoicesAsync();
+            }
+            else
+            {
+                setStatus (res.message, true);
+                notifyUI();
+            }
         });
     });
 }
