@@ -9,3 +9,5 @@ cmake-build-*/
 config.json
 *.wav
 *.mp3
+__pycache__/
+*.pyc
