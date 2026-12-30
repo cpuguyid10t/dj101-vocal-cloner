@@ -16,7 +16,7 @@ import time
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
 
@@ -55,27 +55,54 @@ def verify_bearer_token(
         raise HTTPException(status_code=403, detail="Invalid API token.")
 
 
-def _safe_extract_rvc_zip(zip_bytes: bytes, dest_dir: Path) -> tuple[bool, bool]:
-    """Safely extracts the first .pth and optional .index from an uploaded zip archive."""
-    found_pth = False
-    found_index = False
+def _inspect_and_extract_zip(
+    zip_bytes: bytes, voice_dest_dir: Path, dataset_dest_dir: Path
+) -> tuple[str, bool, int]:
+    """
+    Safely inspects and extracts a ZIP archive:
+    - If it contains an inference .pth (and optional .index), installs it into voice_dest_dir -> ("model", has_index, 1)
+    - Otherwise if it contains audio stems (.wav/.mp3/.flac...), extracts them into dataset_dest_dir -> ("dataset", False, count)
+    """
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-        for member in zf.infolist():
-            if member.is_dir():
+        members = [m for m in zf.infolist() if not m.is_dir()]
+        pth_member = None
+        index_member = None
+        audio_members = []
+
+        for m in members:
+            base = Path(m.filename).name
+            if not base or base.startswith(".") or "__MACOSX" in m.filename:
                 continue
-            name_lower = Path(member.filename).name.lower()
-            if not name_lower or name_lower.startswith("."):
-                continue
-            # Ignore training generator/discriminator checkpoints if an inference export exists
-            if name_lower.endswith(".pth") and not name_lower.startswith(("g_", "d_")):
-                if not found_pth:
-                    (dest_dir / "model.pth").write_bytes(zf.read(member))
-                    found_pth = True
-            elif name_lower.endswith(".index"):
-                if not found_index:
-                    (dest_dir / "model.index").write_bytes(zf.read(member))
-                    found_index = True
-    return found_pth, found_index
+            low = base.lower()
+            ext = Path(low).suffix
+            if low.endswith(".pth") and not low.startswith(("g_", "d_")):
+                if pth_member is None:
+                    pth_member = m
+            elif low.endswith(".index"):
+                if index_member is None:
+                    index_member = m
+            elif ext in ALLOWED_AUDIO_EXTS:
+                audio_members.append(m)
+
+        if pth_member is not None:
+            voice_dest_dir.mkdir(parents=True, exist_ok=True)
+            (voice_dest_dir / "model.pth").write_bytes(zf.read(pth_member))
+            has_index = False
+            if index_member is not None:
+                (voice_dest_dir / "model.index").write_bytes(zf.read(index_member))
+                has_index = True
+            return "model", has_index, 1
+
+        if audio_members:
+            dataset_dest_dir.mkdir(parents=True, exist_ok=True)
+            stamp = int(time.time())
+            for idx, m in enumerate(audio_members, start=1):
+                ext = Path(m.filename).suffix.lower()
+                safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(m.filename).stem)[:32] or f"clip{idx}"
+                (dataset_dest_dir / f"{stamp}_{idx:03d}_{safe_stem}{ext}").write_bytes(zf.read(m))
+            return "dataset", False, len(audio_members)
+
+    return "empty", False, 0
 
 
 def create_rvc_api(
@@ -85,7 +112,7 @@ def create_rvc_api(
     commit_volume_fn: Optional[Callable[[], None]] = None,
     reload_volume_fn: Optional[Callable[[], None]] = None,
 ) -> FastAPI:
-    app = FastAPI(title="DJ 101 VocalCloner RVC v2 Server", version="1.0.0")
+    app = FastAPI(title="DJ 101 VocalCloner RVC v2 Server", version="1.1.0")
 
     voices_dir = storage_root / "voices"
     datasets_dir = storage_root / "datasets"
@@ -181,62 +208,90 @@ def create_rvc_api(
 
     @app.post("/voices/upload", dependencies=[Depends(verify_bearer_token)])
     async def upload_or_train_voice(
-        file: UploadFile = File(...),
+        files: Optional[List[UploadFile]] = File(default=None),
+        file: Optional[UploadFile] = File(default=None),
         voice_name: str = Form(""),
         index_file: Optional[UploadFile] = File(default=None),
         epochs: int = Form(200),
         sample_rate: int = Form(40000),
+        start_training: str = Form("true"),
     ):
         """
-        Dual-mode endpoint called by DJ 101 VocalCloner's 'Upload / Train Voice' button:
-        - Upload a pre-trained `.pth` (with optional `.index`) or `.zip` -> installs immediately.
-        - Upload a dry singing `.wav`/`.mp3`/`.flac` dataset -> starts async RVC v2 GPU training.
+        Multi-file upload & training endpoint for DJ 101 VocalCloner:
+        - Accepts 1 or many files (`files` or single `file`).
+        - `.pth` (+ optional `.index`) or model `.zip` -> installs immediately.
+        - 1 or many `.wav`/`.mp3`/`.flac` vocal stems (or a `.zip` of vocal stems) ->
+          saves all stems into `/vol/datasets/<voice_id>/` and spawns async A10 GPU training
+          (or stages them if `start_training=false` so users can append more batches first).
         """
         _reload()
-        raw_filename = Path(file.filename or "voice_upload").name
-        ext = Path(raw_filename).suffix.lower()
-        stem = Path(raw_filename).stem
-        display_name = voice_name.strip() or stem
-        voice_id = sanitize_voice_id(display_name)
-        payload = await file.read()
+        uploads: List[UploadFile] = []
+        if files:
+            uploads.extend(files)
+        if file is not None:
+            uploads.append(file)
+        if index_file is not None:
+            uploads.append(index_file)
 
-        if not payload:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        if not uploads:
+            raise HTTPException(status_code=400, detail="No files uploaded.")
 
-        # Mode A: Instant install of pre-trained RVC v2 model (.pth or .zip)
-        if ext in (".pth", ".zip"):
-            dest_dir = voices_dir / voice_id
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            has_index = False
+        # Read uploaded payloads once and categorize by extension
+        pth_payloads: list[tuple[str, bytes]] = []
+        index_payloads: list[tuple[str, bytes]] = []
+        zip_payloads: list[tuple[str, bytes]] = []
+        audio_payloads: list[tuple[str, str, bytes]] = []
 
+        first_stem = ""
+        for up in uploads:
+            fname = Path(up.filename or "upload").name
+            ext = Path(fname).suffix.lower()
+            stem = Path(fname).stem
+            if not first_stem and stem:
+                first_stem = stem
+            data = await up.read()
+            if not data:
+                continue
             if ext == ".pth":
-                (dest_dir / "model.pth").write_bytes(payload)
-                if index_file is not None:
-                    idx_bytes = await index_file.read()
-                    if idx_bytes:
-                        (dest_dir / "model.index").write_bytes(idx_bytes)
-                        has_index = True
+                pth_payloads.append((fname, data))
+            elif ext == ".index":
+                index_payloads.append((fname, data))
+            elif ext == ".zip":
+                zip_payloads.append((fname, data))
+            elif ext in ALLOWED_AUDIO_EXTS:
+                audio_payloads.append((stem, ext, data))
             else:
-                try:
-                    found_pth, has_index = _safe_extract_rvc_zip(payload, dest_dir)
-                except zipfile.BadZipFile as exc:
-                    raise HTTPException(status_code=400, detail="Invalid ZIP archive.") from exc
-                if not found_pth:
-                    shutil.rmtree(dest_dir, ignore_errors=True)
-                    raise HTTPException(
-                        status_code=400,
-                        detail="ZIP archive did not contain an RVC inference .pth model.",
-                    )
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unsupported file '{fname}'. Upload .pth/.index/.zip models or .wav/.mp3/.flac vocal stems.",
+                )
+
+        if not (pth_payloads or index_payloads or zip_payloads or audio_payloads):
+            raise HTTPException(status_code=400, detail="All uploaded files were empty.")
+
+        display_name = voice_name.strip() or first_stem or "Custom Voice"
+        voice_id = sanitize_voice_id(display_name)
+        dest_voice_dir = voices_dir / voice_id
+        dest_dataset_dir = datasets_dir / voice_id
+
+        # Mode A: Pre-trained .pth (+ optional .index) uploaded directly
+        if pth_payloads:
+            dest_voice_dir.mkdir(parents=True, exist_ok=True)
+            (dest_voice_dir / "model.pth").write_bytes(pth_payloads[0][1])
+            has_index = False
+            if index_payloads:
+                (dest_voice_dir / "model.index").write_bytes(index_payloads[0][1])
+                has_index = True
 
             meta = {
                 "id": voice_id,
                 "name": display_name,
                 "has_index": has_index,
-                "sample_rate": sample_rate,
+                "sample_rate": int(sample_rate),
                 "created_at": int(time.time()),
                 "source": "uploaded_model",
             }
-            (dest_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            (dest_voice_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
             _commit()
 
             return {
@@ -244,54 +299,106 @@ def create_rvc_api(
                 "voice_id": voice_id,
                 "name": display_name,
                 "has_index": has_index,
-                "message": f"Installed RVC v2 model '{display_name}' ({voice_id}). Ready to clone!",
+                "file_count": len(pth_payloads) + len(index_payloads),
+                "message": f"Installed RVC v2 model '{display_name}' ({'with FAISS index' if has_index else 'weights only'}). Ready to clone!",
             }
 
-        # Mode B: Upload dry vocal audio (.wav / .mp3 / .flac) -> async GPU training job
-        if ext in ALLOWED_AUDIO_EXTS:
-            ds_dir = datasets_dir / voice_id
-            ds_dir.mkdir(parents=True, exist_ok=True)
-            ds_file = ds_dir / f"dataset_{int(time.time())}{ext}"
-            ds_file.write_bytes(payload)
+        # Handle ZIP archives (could be either a pre-trained RVC model zip OR a zip of vocal stems)
+        extracted_audio_count = 0
+        for zname, zbytes in zip_payloads:
+            try:
+                kind, has_index, count = _inspect_and_extract_zip(zbytes, dest_voice_dir, dest_dataset_dir)
+            except zipfile.BadZipFile as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid ZIP archive: {zname}") from exc
 
-            clamped_epochs = max(20, min(600, int(epochs)))
-            sr = 48000 if int(sample_rate) >= 44100 else 40000
-            job_id = f"train_{voice_id}_{uuid.uuid4().hex[:8]}"
+            if kind == "model":
+                meta = {
+                    "id": voice_id,
+                    "name": display_name,
+                    "has_index": has_index,
+                    "sample_rate": int(sample_rate),
+                    "created_at": int(time.time()),
+                    "source": "uploaded_model_zip",
+                }
+                (dest_voice_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+                _commit()
+                return {
+                    "status": "ready",
+                    "voice_id": voice_id,
+                    "name": display_name,
+                    "has_index": has_index,
+                    "file_count": 1,
+                    "message": f"Installed RVC v2 model '{display_name}' from ZIP. Ready to clone!",
+                }
+            if kind == "dataset":
+                extracted_audio_count += count
 
-            job_doc = {
-                "job_id": job_id,
-                "voice_id": voice_id,
-                "name": display_name,
-                "status": "queued",
-                "stage": "Queued for A10 GPU training...",
-                "epochs": clamped_epochs,
-                "sample_rate": sr,
-                "created_at": int(time.time()),
-                "error": None,
-            }
-            (jobs_dir / f"{job_id}.json").write_text(json.dumps(job_doc, indent=2), encoding="utf-8")
-            _commit()
+        # Mode B: Multi-sample dry vocal audio dataset -> pool all files into /vol/datasets/<voice_id>/
+        if audio_payloads:
+            dest_dataset_dir.mkdir(parents=True, exist_ok=True)
+            stamp = int(time.time())
+            for idx, (stem, ext, data) in enumerate(audio_payloads, start=1):
+                safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", stem)[:32] or f"sample{idx}"
+                (dest_dataset_dir / f"{stamp}_{idx:03d}_{safe_stem}{ext}").write_bytes(data)
 
-            spawn_train_fn(
-                job_id=job_id,
-                voice_id=voice_id,
-                display_name=display_name,
-                epochs=clamped_epochs,
-                sample_rate=sr,
+        uploaded_audio_count = len(audio_payloads) + extracted_audio_count
+        if uploaded_audio_count == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="No usable .pth model or audio vocal stems (.wav/.mp3/.flac) found in upload.",
             )
 
+        total_dataset_files = sum(
+            1 for p in dest_dataset_dir.iterdir() if p.is_file() and p.suffix.lower() in ALLOWED_AUDIO_EXTS
+        )
+
+        should_train = str(start_training).strip().lower() not in ("false", "0", "no")
+        if not should_train:
+            _commit()
             return {
-                "status": "training",
-                "job_id": job_id,
+                "status": "staged",
                 "voice_id": voice_id,
                 "name": display_name,
-                "message": f"Training '{display_name}' ({clamped_epochs} epochs) on Modal GPU...",
+                "file_count": uploaded_audio_count,
+                "total_dataset_files": total_dataset_files,
+                "message": f"Added {uploaded_audio_count} stem(s) to '{display_name}' ({total_dataset_files} total staged).",
             }
 
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported file type '{ext}'. Upload a .pth/.zip RVC model or a dry .wav/.mp3/.flac vocal dataset.",
+        clamped_epochs = max(20, min(600, int(epochs)))
+        sr = 48000 if int(sample_rate) >= 44100 else 40000
+        job_id = f"train_{voice_id}_{uuid.uuid4().hex[:8]}"
+
+        job_doc = {
+            "job_id": job_id,
+            "voice_id": voice_id,
+            "name": display_name,
+            "status": "queued",
+            "stage": f"Queued {total_dataset_files} stem(s) for A10 GPU training...",
+            "epochs": clamped_epochs,
+            "sample_rate": sr,
+            "file_count": total_dataset_files,
+            "created_at": int(time.time()),
+            "error": None,
+        }
+        (jobs_dir / f"{job_id}.json").write_text(json.dumps(job_doc, indent=2), encoding="utf-8")
+        _commit()
+
+        spawn_train_fn(
+            job_id=job_id,
+            voice_id=voice_id,
+            display_name=display_name,
+            epochs=clamped_epochs,
+            sample_rate=sr,
         )
+
+        return {
+            "status": "training",
+            "job_id": job_id,
+            "voice_id": voice_id,
+            "name": display_name,
+            "file_count": total_dataset_files,
+            "message": f"Training '{display_name}' from {total_dataset_files} vocal sample(s) ({clamped_epochs} epochs) on Modal GPU...",
+        }
 
     @app.get("/train/{job_id}", dependencies=[Depends(verify_bearer_token)])
     def get_training_status(job_id: str):

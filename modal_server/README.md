@@ -29,9 +29,11 @@ Serverless GPU backend for **DJ 101 VocalCloner** powered by **Modal** + **Appli
    - **API Key:** the `DJ101_API_TOKEN` you set in step 2.
 
 ## Adding Voices (Two Ways)
-Click **Upload / Train Voice** directly inside **DJ 101 VocalCloner**:
-1. **Install a pre-trained RVC v2 model instantly:** Pick a `.pth` file or a `.zip` containing `.pth` + `.index`. It installs immediately and appears in **Voice Model**.
-2. **Train a new singer from scratch on Modal GPU:** Pick a clean, dry, reverb-free vocal recording (`.wav`, `.mp3`, or `.flac`, ideally 5–15 minutes of expressive singing). Enter a Voice Name and Epochs (default `200`), and the plugin triggers async training on your Modal A10 GPU and shows live stage progress until the voice is ready.
+Click **Upload / Train** directly inside **DJ 101 VocalCloner** (multi-select is enabled):
+1. **Install a pre-trained RVC v2 model instantly:** Pick a `.pth` file (optionally multi-selected with its `.index` file) or a model `.zip`. It installs immediately and appears in **Voice Model**.
+2. **Train a new singer from multiple vocal samples on Modal GPU:** Multi-select as many clean, dry vocal stems as you need (`.wav`, `.mp3`, `.flac`, or a `.zip` of stems) to reach **10–15 minutes** of expressive singing.
+   - If your stems are in different folders, click **Add Stems Only** on the first batch(es) using the same **Voice Name** to pool them in `/vol/datasets/<voice_id>/`, then click **Start Training** on the final batch.
+   - Applio automatically slices, normalizes, extracts RMVPE pitch + ContentVec features, trains RVC v2 on your Modal A10 GPU, and builds the FAISS `.index`.
 
 ## Endpoints
 | Method & Path | Description |

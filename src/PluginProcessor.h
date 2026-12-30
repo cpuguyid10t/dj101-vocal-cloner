@@ -81,7 +81,10 @@ public:
 
     void previewPitchCorrectionAsync (int clipId);
     void convertClipAsync (int clipId);
-    void uploadOrTrainCustomVoiceAsync (const juce::String& voiceName, const juce::File& file, int epochs = 200);
+    void uploadOrTrainCustomVoiceAsync (const juce::String& voiceName,
+                                        const juce::Array<juce::File>& files,
+                                        int epochs = 200,
+                                        bool startTraining = true);
     void cancelActiveJob();
     void refreshVoicesAsync();
 

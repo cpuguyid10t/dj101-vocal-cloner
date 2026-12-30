@@ -737,7 +737,7 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     addAndMakeVisible (refreshVoicesButton);
 
     uploadVoiceButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kInTuneGreen.darker (0.45f));
-    uploadVoiceButton.setTooltip ("Upload a trained .pth/.zip RVC model or a dry singing .wav to train on Modal GPU");
+    uploadVoiceButton.setTooltip ("Select 1 or many dry vocal stems (.wav/.mp3/.flac) to train on Modal GPU, or a .pth + .index / .zip RVC model");
     uploadVoiceButton.onClick = [this]()
     {
         audioProcessor.setActiveApiKey (apiKeyEditor.getText());
@@ -745,44 +745,67 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
         audioProcessor.saveUserConfig();
 
         fileChooser = std::make_unique<juce::FileChooser> (
-            "Select RVC Model (.pth/.zip) or Dry Vocal Dataset (.wav/.mp3/.flac) to Train on Modal",
+            "Select Vocal Stems (select multiple for 10-15 min) or RVC Model (.pth / .index / .zip)",
             juce::File {},
-            "*.pth;*.zip;*.wav;*.mp3;*.flac");
+            "*.wav;*.mp3;*.flac;*.pth;*.index;*.zip");
 
-        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode
+                                      | juce::FileBrowserComponent::canSelectFiles
+                                      | juce::FileBrowserComponent::canSelectMultipleItems,
                                   [this] (const juce::FileChooser& fc)
                                   {
-                                      const auto selected = fc.getResult();
-                                      if (! selected.existsAsFile())
+                                      const auto results = fc.getResults();
+                                      if (results.isEmpty())
                                           return;
 
-                                      const auto ext = selected.getFileExtension().toLowerCase();
-                                      const auto defaultName = selected.getFileNameWithoutExtension();
-
-                                      if (ext == ".pth" || ext == ".zip")
+                                      bool hasModelPth = false;
+                                      bool singleZip = (results.size() == 1 && results[0].getFileExtension().equalsIgnoreCase (".zip"));
+                                      int64_t totalBytes = 0;
+                                      for (const auto& f : results)
                                       {
-                                          audioProcessor.uploadOrTrainCustomVoiceAsync (defaultName, selected, 200);
+                                          totalBytes += f.getSize();
+                                          if (f.getFileExtension().equalsIgnoreCase (".pth"))
+                                              hasModelPth = true;
+                                      }
+
+                                      const auto defaultName = results[0].getFileNameWithoutExtension();
+
+                                      if (hasModelPth)
+                                      {
+                                          audioProcessor.uploadOrTrainCustomVoiceAsync (defaultName, results, 200, true);
                                           return;
                                       }
 
+                                      const double totalMb = static_cast<double> (totalBytes) / (1024.0 * 1024.0);
+                                      const juce::String desc = singleZip
+                                          ? ("Upload \"" + results[0].getFileName() + "\" (" + juce::String (totalMb, 1)
+                                             + " MB). Model ZIPs install instantly; vocal stem ZIPs train on your Modal A10 GPU.")
+                                          : ("Selected " + juce::String (results.size()) + " vocal sample(s) ("
+                                             + juce::String (totalMb, 1) + " MB total). Tip: aim for 10-15 min of dry vocals across takes.\n"
+                                             "Use 'Add Stems Only' to upload more batches under the same Voice Name, then 'Start Training' on the final batch.");
+
                                       auto* aw = new juce::AlertWindow (
-                                          "Train RVC v2 Voice on Modal GPU",
-                                          "Upload \"" + selected.getFileName() + "\" to train a new singing voice model on your Modal A10 GPU.",
+                                          "Upload / Train RVC v2 Voice on Modal GPU",
+                                          desc,
                                           juce::MessageBoxIconType::NoIcon);
                                       aw->addTextEditor ("voiceName", defaultName, "Voice Name:");
                                       aw->addTextEditor ("epochs", "200", "Epochs (20-600):");
                                       aw->addButton ("Start Training", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                                      if (! singleZip)
+                                          aw->addButton ("Add Stems Only", 2);
                                       aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-                                      aw->enterModalState (true, juce::ModalCallbackFunction::create ([this, aw, selected, defaultName] (int r)
+
+                                      aw->enterModalState (true, juce::ModalCallbackFunction::create ([this, aw, results, defaultName] (int r)
                                       {
                                           std::unique_ptr<juce::AlertWindow> owned (aw);
-                                          if (r == 1)
+                                          if (r == 1 || r == 2)
                                           {
                                               const auto name = owned->getTextEditorContents ("voiceName").trim();
                                               const int epochs = juce::jlimit (20, 600, owned->getTextEditorContents ("epochs").getIntValue());
                                               audioProcessor.uploadOrTrainCustomVoiceAsync (name.isNotEmpty() ? name : defaultName,
-                                                                                            selected,
-                                                                                            epochs > 0 ? epochs : 200);
+                                                                                            results,
+                                                                                            epochs > 0 ? epochs : 200,
+                                                                                            r == 1);
                                           }
                                       }));
                                   });

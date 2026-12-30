@@ -38,8 +38,9 @@ public:
     VoiceUploadResult uploadOrTrainVoice (const juce::String& apiKey,
                                           const juce::String& endpointUrl,
                                           const juce::String& voiceName,
-                                          const juce::File& sourceFile,
+                                          const juce::Array<juce::File>& sourceFiles,
                                           int epochs,
+                                          bool startTraining,
                                           std::atomic<bool>* cancelFlag,
                                           std::function<void (const juce::String&)> onProgress);
 };

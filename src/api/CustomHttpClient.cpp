@@ -215,8 +215,9 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
 VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiKey,
                                                         const juce::String& endpointUrl,
                                                         const juce::String& voiceName,
-                                                        const juce::File& sourceFile,
+                                                        const juce::Array<juce::File>& sourceFiles,
                                                         int epochs,
+                                                        bool startTraining,
                                                         std::atomic<bool>* cancelFlag,
                                                         std::function<void (const juce::String&)> onProgress)
 {
@@ -227,37 +228,54 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
         result.message = "Enter your Modal endpoint URL first.";
         return result;
     }
-    if (! sourceFile.existsAsFile())
+    if (sourceFiles.isEmpty())
     {
-        result.message = "Selected file does not exist.";
+        result.message = "No files selected.";
         return result;
     }
-
-    if (onProgress)
-        onProgress ("Reading " + sourceFile.getFileName() + "...");
-
-    juce::MemoryBlock fileBytes;
-    if (! sourceFile.loadFileAsData (fileBytes) || fileBytes.getSize() == 0)
-    {
-        result.message = "Failed to read file: " + sourceFile.getFileName();
-        return result;
-    }
-
-    const auto ext = sourceFile.getFileExtension().toLowerCase();
-    juce::String mime = "application/octet-stream";
-    if (ext == ".wav") mime = "audio/wav";
-    else if (ext == ".mp3") mime = "audio/mpeg";
-    else if (ext == ".flac") mime = "audio/flac";
-    else if (ext == ".zip") mime = "application/zip";
 
     MultipartFormBuilder form;
-    form.addField ("voice_name", voiceName.trim().isNotEmpty() ? voiceName.trim() : sourceFile.getFileNameWithoutExtension());
+    const juce::String resolvedName = voiceName.trim().isNotEmpty()
+                                          ? voiceName.trim()
+                                          : sourceFiles[0].getFileNameWithoutExtension();
+    form.addField ("voice_name", resolvedName);
     form.addField ("epochs", juce::String (juce::jlimit (20, 600, epochs)));
     form.addField ("sample_rate", "40000");
-    form.addFile ("file", sourceFile.getFileName(), mime, fileBytes);
+    form.addField ("start_training", startTraining ? "true" : "false");
+
+    int addedCount = 0;
+    for (int i = 0; i < sourceFiles.size(); ++i)
+    {
+        const auto& f = sourceFiles.getReference (i);
+        if (! f.existsAsFile())
+            continue;
+
+        if (onProgress)
+            onProgress ("Packing file " + juce::String (i + 1) + "/" + juce::String (sourceFiles.size()) + ": " + f.getFileName() + "...");
+
+        juce::MemoryBlock fileBytes;
+        if (! f.loadFileAsData (fileBytes) || fileBytes.getSize() == 0)
+            continue;
+
+        const auto ext = f.getFileExtension().toLowerCase();
+        juce::String mime = "application/octet-stream";
+        if (ext == ".wav") mime = "audio/wav";
+        else if (ext == ".mp3") mime = "audio/mpeg";
+        else if (ext == ".flac") mime = "audio/flac";
+        else if (ext == ".zip") mime = "application/zip";
+
+        form.addFile ("files", f.getFileName(), mime, fileBytes);
+        ++addedCount;
+    }
+
+    if (addedCount == 0)
+    {
+        result.message = "Failed to read selected file(s).";
+        return result;
+    }
 
     if (onProgress)
-        onProgress ("Uploading " + sourceFile.getFileName() + " to Modal RVC server...");
+        onProgress ("Uploading " + juce::String (addedCount) + " file(s) to Modal RVC server...");
 
     juce::String headers = form.getContentTypeHeader() + "\r\nAccept: application/json";
     if (apiKey.trim().isNotEmpty())
@@ -267,7 +285,7 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
     auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                     .withHttpRequestCmd ("POST")
                     .withExtraHeaders (headers)
-                    .withConnectionTimeoutMs (180000)
+                    .withConnectionTimeoutMs (300000)
                     .withStatusCode (&statusCode)
                     .withNumRedirectsToFollow (3);
 
@@ -303,7 +321,7 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
     result.jobId = obj->getProperty ("job_id").toString();
     result.message = obj->getProperty ("message").toString();
 
-    if (status == "ready")
+    if (status == "ready" || status == "staged")
     {
         result.success = true;
         result.trainedOnGpu = false;

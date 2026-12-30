@@ -51,24 +51,27 @@ class RvcServerApiTests(unittest.TestCase):
         self.assertEqual(r_ok.status_code, 200)
         self.assertEqual(r_ok.json(), {"voices": []})
 
-    def test_upload_pretrained_pth_and_convert(self) -> None:
+    def test_upload_pretrained_pth_and_index_pair_and_convert(self) -> None:
         r = self.client.post(
             "/voices/upload",
             headers=self.auth,
             data={"voice_name": "DJ 101 Lead"},
-            files={"file": ("dj101.pth", b"FAKE_PTH_WEIGHTS", "application/octet-stream")},
+            files=[
+                ("files", ("dj101.pth", b"FAKE_PTH_WEIGHTS", "application/octet-stream")),
+                ("files", ("dj101.index", b"FAKE_FAISS_INDEX", "application/octet-stream")),
+            ],
         )
         self.assertEqual(r.status_code, 200)
         body = r.json()
         self.assertEqual(body["status"], "ready")
         self.assertEqual(body["voice_id"], "DJ_101_Lead")
+        self.assertTrue(body["has_index"])
 
-        # Voice now appears in /voices
         vlist = self.client.get("/voices", headers=self.auth).json()["voices"]
         self.assertEqual(len(vlist), 1)
         self.assertEqual(vlist[0]["id"], "DJ_101_Lead")
+        self.assertTrue(vlist[0]["has_index"])
 
-        # Convert audio using that voice
         conv = self.client.post(
             "/convert",
             headers=self.auth,
@@ -103,22 +106,63 @@ class RvcServerApiTests(unittest.TestCase):
         self.assertTrue(r.json()["has_index"])
         self.assertEqual((self.root / "voices" / "Florida_Vocalist" / "model.pth").read_bytes(), b"PTH_BYTES")
 
-    def test_upload_wav_triggers_async_training_and_status_poll(self) -> None:
-        r = self.client.post(
+    def test_upload_multiple_vocal_samples_and_staged_append(self) -> None:
+        # First batch staged without starting training yet
+        r1 = self.client.post(
             "/voices/upload",
             headers=self.auth,
-            data={"voice_name": "My Singer", "epochs": "150"},
-            files={"file": ("clean_acapella.wav", b"RIFF_DATASET_WAV", "audio/wav")},
+            data={"voice_name": "My Singer", "start_training": "false"},
+            files=[
+                ("files", ("verse1.wav", b"RIFF_VERSE_1", "audio/wav")),
+                ("files", ("chorus1.wav", b"RIFF_CHORUS_1", "audio/wav")),
+            ],
         )
-        self.assertEqual(r.status_code, 200)
-        data = r.json()
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.json()["status"], "staged")
+        self.assertEqual(r1.json()["total_dataset_files"], 2)
+        self.assertEqual(len(self.spawned_jobs), 0)
+
+        # Second batch appends 3 more stems and starts training all 5 together
+        r2 = self.client.post(
+            "/voices/upload",
+            headers=self.auth,
+            data={"voice_name": "My Singer", "epochs": "180", "start_training": "true"},
+            files=[
+                ("files", ("verse2.wav", b"RIFF_VERSE_2", "audio/wav")),
+                ("files", ("bridge.flac", b"fLaC_BRIDGE", "audio/flac")),
+                ("files", ("outro.mp3", b"ID3_OUTRO", "audio/mpeg")),
+            ],
+        )
+        self.assertEqual(r2.status_code, 200)
+        data = r2.json()
         self.assertEqual(data["status"], "training")
+        self.assertEqual(data["file_count"], 5)
         self.assertEqual(len(self.spawned_jobs), 1)
-        self.assertEqual(self.spawned_jobs[0]["epochs"], 150)
+        self.assertEqual(self.spawned_jobs[0]["epochs"], 180)
+
+        ds_files = list((self.root / "datasets" / "My_Singer").iterdir())
+        self.assertEqual(len(ds_files), 5)
 
         poll = self.client.get(f"/train/{data['job_id']}", headers=self.auth)
         self.assertEqual(poll.status_code, 200)
-        self.assertEqual(poll.json()["status"], "queued")
+        self.assertEqual(poll.json()["file_count"], 5)
+
+    def test_upload_zip_of_vocal_stems_triggers_training(self) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("stems/take1.wav", b"RIFF_1")
+            zf.writestr("stems/take2.wav", b"RIFF_2")
+            zf.writestr("stems/take3.mp3", b"ID3_3")
+
+        r = self.client.post(
+            "/voices/upload",
+            headers=self.auth,
+            data={"voice_name": "Zip Singer", "epochs": "220"},
+            files={"files": ("all_vocals.zip", buf.getvalue(), "application/zip")},
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["status"], "training")
+        self.assertEqual(r.json()["file_count"], 3)
 
     def test_path_traversal_rejected(self) -> None:
         r = self.client.post(

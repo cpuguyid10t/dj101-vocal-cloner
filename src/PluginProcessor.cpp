@@ -572,10 +572,11 @@ void VocalClonerAudioProcessor::convertClipAsync (int clipId)
 }
 
 void VocalClonerAudioProcessor::uploadOrTrainCustomVoiceAsync (const juce::String& voiceName,
-                                                               const juce::File& file,
-                                                               int epochs)
+                                                               const juce::Array<juce::File>& files,
+                                                               int epochs,
+                                                               bool startTraining)
 {
-    if (workerBusy.exchange (true, std::memory_order_acq_rel))
+    if (files.isEmpty() || workerBusy.exchange (true, std::memory_order_acq_rel))
         return;
 
     cancelFlag.store (false, std::memory_order_release);
@@ -583,10 +584,10 @@ void VocalClonerAudioProcessor::uploadOrTrainCustomVoiceAsync (const juce::Strin
     const auto endpointUrl = userConfig.customEndpointUrl;
     auto alive = aliveFlag;
 
-    setStatus ("Uploading \"" + file.getFileName() + "\" to Modal RVC v2 server...");
+    setStatus ("Uploading " + juce::String (files.size()) + " file(s) to Modal RVC v2 server...");
     notifyUI();
 
-    workerPool.addJob ([this, alive, apiKey, endpointUrl, voiceName, file, epochs]()
+    workerPool.addJob ([this, alive, apiKey, endpointUrl, voiceName, files, epochs, startTraining]()
     {
         auto postProgress = [this, alive] (const juce::String& msg)
         {
@@ -600,9 +601,9 @@ void VocalClonerAudioProcessor::uploadOrTrainCustomVoiceAsync (const juce::Strin
         };
 
         vocalcloner::CustomHttpClient client;
-        auto res = client.uploadOrTrainVoice (apiKey, endpointUrl, voiceName, file, epochs, &cancelFlag, postProgress);
+        auto res = client.uploadOrTrainVoice (apiKey, endpointUrl, voiceName, files, epochs, startTraining, &cancelFlag, postProgress);
 
-        juce::MessageManager::callAsync ([this, alive, res = std::move (res)]()
+        juce::MessageManager::callAsync ([this, alive, startTraining, res = std::move (res)]()
         {
             if (! alive->load (std::memory_order_acquire))
                 return;
@@ -611,14 +612,15 @@ void VocalClonerAudioProcessor::uploadOrTrainCustomVoiceAsync (const juce::Strin
 
             if (res.success)
             {
-                if (res.voiceId.isNotEmpty())
+                if (startTraining && res.voiceId.isNotEmpty())
                 {
                     selectedVoiceId = res.voiceId;
                     selectedVoiceName = res.voiceName.isNotEmpty() ? res.voiceName : res.voiceId;
                 }
-                setStatus (res.message.isNotEmpty() ? res.message : "Voice ready on Modal RVC v2!");
+                setStatus (res.message.isNotEmpty() ? res.message : "Voice upload complete!");
                 notifyUI();
-                refreshVoicesAsync();
+                if (startTraining)
+                    refreshVoicesAsync();
             }
             else
             {
