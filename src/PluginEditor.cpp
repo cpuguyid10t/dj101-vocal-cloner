@@ -1,0 +1,1204 @@
+#include "PluginEditor.h"
+#include "BinaryData.h"
+
+#include <cmath>
+
+// =============================================================================
+// DJ101LookAndFeel
+// =============================================================================
+
+DJ101LookAndFeel::DJ101LookAndFeel()
+{
+    setColour (juce::ResizableWindow::backgroundColourId, kBgObsidian);
+    setColour (juce::Label::textColourId, kChromeWhite);
+    setColour (juce::TextEditor::backgroundColourId, kBgObsidian);
+    setColour (juce::TextEditor::textColourId, kChromeWhite);
+    setColour (juce::TextEditor::outlineColourId, kBorderChrome);
+    setColour (juce::TextEditor::focusedOutlineColourId, kElectricBlue);
+    setColour (juce::ComboBox::backgroundColourId, kPanelRaised);
+    setColour (juce::ComboBox::textColourId, kChromeWhite);
+    setColour (juce::ComboBox::outlineColourId, kBorderChrome);
+    setColour (juce::ComboBox::arrowColourId, kElectricBlue);
+    setColour (juce::PopupMenu::backgroundColourId, kPanelDark);
+    setColour (juce::PopupMenu::textColourId, kChromeWhite);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, kRoyalBlue);
+    setColour (juce::ListBox::backgroundColourId, kBgObsidian);
+    setColour (juce::ListBox::outlineColourId, kBorderChrome);
+    setColour (juce::Slider::textBoxTextColourId, kChromeWhite);
+    setColour (juce::Slider::textBoxBackgroundColourId, kBgObsidian);
+    setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+}
+
+void DJ101LookAndFeel::drawRotarySlider (juce::Graphics& g,
+                                         int x, int y, int width, int height,
+                                         float sliderPosProportional,
+                                         float rotaryStartAngle,
+                                         float rotaryEndAngle,
+                                         juce::Slider& slider)
+{
+    const auto bounds = juce::Rectangle<int> (x, y, width, height).toFloat().reduced (4.0f);
+    const float radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
+    const float cx = bounds.getCentreX();
+    const float cy = bounds.getCentreY();
+    const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
+
+    // Outer track arc
+    juce::Path bgArc;
+    bgArc.addCentredArc (cx, cy, radius - 2.0f, radius - 2.0f, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
+    g.setColour (kBorderChrome);
+    g.strokePath (bgArc, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    // Active electric blue value arc
+    juce::Path valArc;
+    valArc.addCentredArc (cx, cy, radius - 2.0f, radius - 2.0f, 0.0f, rotaryStartAngle, angle, true);
+    g.setColour (slider.isEnabled() ? kElectricBlue : kSilverMuted.withAlpha (0.4f));
+    g.strokePath (valArc, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    // Vinyl disc knob body with concentric groove rings
+    const float discR = radius - 7.0f;
+    if (discR > 4.0f)
+    {
+        juce::ColourGradient discGrad (juce::Colour (0xff1a2236), cx - discR * 0.4f, cy - discR * 0.4f,
+                                       juce::Colour (0xff06080d), cx + discR * 0.5f, cy + discR * 0.5f, true);
+        g.setGradientFill (discGrad);
+        g.fillEllipse (cx - discR, cy - discR, discR * 2.0f, discR * 2.0f);
+
+        // Subtle vinyl grooves
+        g.setColour (kChromeWhite.withAlpha (0.07f));
+        g.drawEllipse (cx - discR * 0.78f, cy - discR * 0.78f, discR * 1.56f, discR * 1.56f, 0.8f);
+        g.drawEllipse (cx - discR * 0.56f, cy - discR * 0.56f, discR * 1.12f, discR * 1.12f, 0.8f);
+
+        // Chrome rim
+        g.setColour (kChromeWhite.withAlpha (0.28f));
+        g.drawEllipse (cx - discR, cy - discR, discR * 2.0f, discR * 2.0f, 1.0f);
+
+        // Center spindle cap
+        const float capR = discR * 0.28f;
+        g.setColour (kRoyalBlue.withAlpha (0.9f));
+        g.fillEllipse (cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
+
+        // Indicator needle
+        juce::Path pointer;
+        pointer.addRoundedRectangle (-1.6f, -discR + 2.0f, 3.2f, discR * 0.52f, 1.4f);
+        pointer.applyTransform (juce::AffineTransform::rotation (angle).translated (cx, cy));
+        g.setColour (kChromeWhite);
+        g.fillPath (pointer);
+    }
+}
+
+void DJ101LookAndFeel::drawButtonBackground (juce::Graphics& g,
+                                             juce::Button& button,
+                                             const juce::Colour& backgroundColour,
+                                             bool isHovered,
+                                             bool isDown)
+{
+    auto area = button.getLocalBounds().toFloat().reduced (1.0f);
+    auto base = backgroundColour;
+    if (! button.isEnabled())
+        base = base.withAlpha (0.4f);
+    else if (isDown)
+        base = base.darker (0.2f);
+    else if (isHovered)
+        base = base.brighter (0.14f);
+
+    g.setColour (base);
+    g.fillRoundedRectangle (area, 6.0f);
+
+    g.setColour (isHovered ? kElectricBlue : kChromeWhite.withAlpha (0.22f));
+    g.drawRoundedRectangle (area, 6.0f, 1.1f);
+}
+
+void DJ101LookAndFeel::drawToggleButton (juce::Graphics& g,
+                                         juce::ToggleButton& button,
+                                         bool isHovered,
+                                         bool /*isDown*/)
+{
+    const auto bounds = button.getLocalBounds().toFloat();
+    const float pillW = 32.0f;
+    const float pillH = 17.0f;
+    const float pillY = bounds.getCentreY() - pillH * 0.5f;
+    const juce::Rectangle<float> pill (2.0f, pillY, pillW, pillH);
+
+    const bool on = button.getToggleState();
+    g.setColour (on ? kRoyalBlue : kPanelRaised);
+    g.fillRoundedRectangle (pill, pillH * 0.5f);
+
+    g.setColour (on ? kElectricBlue.brighter (0.3f) : (isHovered ? kElectricBlue : kBorderChrome));
+    g.drawRoundedRectangle (pill, pillH * 0.5f, 1.1f);
+
+    const float knobD = pillH - 4.0f;
+    const float knobX = on ? (pill.getRight() - knobD - 2.0f) : (pill.getX() + 2.0f);
+    g.setColour (kChromeWhite);
+    g.fillEllipse (knobX, pill.getY() + 2.0f, knobD, knobD);
+
+    g.setColour (button.isEnabled() ? kChromeWhite : kSilverMuted);
+    g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
+    g.drawFittedText (button.getButtonText(),
+                      static_cast<int> (pill.getRight() + 7.0f),
+                      0,
+                      button.getWidth() - static_cast<int> (pill.getRight() + 8.0f),
+                      button.getHeight(),
+                      juce::Justification::centredLeft,
+                      1);
+}
+
+void DJ101LookAndFeel::drawComboBox (juce::Graphics& g,
+                                     int width, int height,
+                                     bool /*isButtonDown*/,
+                                     int /*buttonX*/, int /*buttonY*/, int /*buttonW*/, int /*buttonH*/,
+                                     juce::ComboBox& box)
+{
+    const auto area = juce::Rectangle<int> (0, 0, width, height).toFloat().reduced (0.5f);
+    g.setColour (kPanelRaised);
+    g.fillRoundedRectangle (area, 5.0f);
+    g.setColour (box.hasKeyboardFocus (false) ? kElectricBlue : kBorderChrome);
+    g.drawRoundedRectangle (area, 5.0f, 1.0f);
+
+    juce::Path arrow;
+    const float ax = static_cast<float> (width) - 16.0f;
+    const float ay = static_cast<float> (height) * 0.5f - 2.0f;
+    arrow.startNewSubPath (ax, ay);
+    arrow.lineTo (ax + 4.5f, ay + 5.0f);
+    arrow.lineTo (ax + 9.0f, ay);
+    g.setColour (kElectricBlue);
+    g.strokePath (arrow, juce::PathStrokeType (1.8f));
+}
+
+// =============================================================================
+// LivePitchTunerComponent
+// =============================================================================
+
+void LivePitchTunerComponent::updateTelemetry (const vocalcloner::LivePitchTelemetry& telemetry, bool pitchCorrectionEnabled)
+{
+    voiced = telemetry.voiced.load (std::memory_order_relaxed);
+    nearestMidi = telemetry.nearestMidiNote.load (std::memory_order_relaxed);
+    centsError = telemetry.centsError.load (std::memory_order_relaxed);
+    detectedHz = telemetry.detectedHz.load (std::memory_order_relaxed);
+    correctionEnabled = pitchCorrectionEnabled;
+    repaint();
+}
+
+void LivePitchTunerComponent::paint (juce::Graphics& g)
+{
+    auto area = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (DJ101LookAndFeel::kBgObsidian);
+    g.fillRoundedRectangle (area, 7.0f);
+    g.setColour (correctionEnabled ? DJ101LookAndFeel::kElectricBlue : DJ101LookAndFeel::kBorderChrome);
+    g.drawRoundedRectangle (area, 7.0f, 1.2f);
+
+    auto inner = area.reduced (8.0f, 5.0f);
+    auto topRow = inner.removeFromTop (24.0f);
+
+    g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+    g.setColour (DJ101LookAndFeel::kSilverMuted);
+    g.drawText (correctionEnabled ? "PITCH TUNER | ON" : "LIVE TUNER",
+                topRow.removeFromLeft (118.0f), juce::Justification::centredLeft);
+
+    const juce::String noteStr = voiced ? vocalcloner::PitchCorrector::midiNoteToName (nearestMidi) : "--";
+    const bool inTune = voiced && std::abs (centsError) < 12.0f;
+    g.setFont (juce::Font (juce::FontOptions (17.0f, juce::Font::bold)));
+    g.setColour (voiced ? (inTune ? DJ101LookAndFeel::kInTuneGreen : DJ101LookAndFeel::kChromeWhite)
+                        : DJ101LookAndFeel::kSilverMuted);
+    g.drawText (noteStr, topRow.removeFromLeft (46.0f), juce::Justification::centred);
+
+    const juce::String centsStr = voiced
+        ? ((centsError >= 0.0f ? "+" : "") + juce::String (static_cast<int> (std::round (centsError))) + "c")
+        : "0c";
+    g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+    g.setColour (voiced ? (inTune ? DJ101LookAndFeel::kInTuneGreen : DJ101LookAndFeel::kElectricBlue)
+                        : DJ101LookAndFeel::kSilverMuted);
+    g.drawText (centsStr, topRow, juce::Justification::centredRight);
+
+    // Cents meter bar (-50 .. +50)
+    auto bar = inner.reduced (2.0f, 5.0f);
+    g.setColour (DJ101LookAndFeel::kPanelRaised);
+    g.fillRoundedRectangle (bar, 3.0f);
+
+    const float midX = bar.getCentreX();
+    g.setColour (DJ101LookAndFeel::kChromeWhite.withAlpha (0.4f));
+    g.drawVerticalLine (static_cast<int> (midX), bar.getY(), bar.getBottom());
+
+    if (voiced)
+    {
+        const float norm = juce::jlimit (-1.0f, 1.0f, centsError / 50.0f);
+        const float indicatorX = midX + norm * (bar.getWidth() * 0.46f);
+        g.setColour (inTune ? DJ101LookAndFeel::kInTuneGreen : DJ101LookAndFeel::kElectricBlue);
+        g.fillRoundedRectangle (indicatorX - 3.5f, bar.getY() - 1.0f, 7.0f, bar.getHeight() + 2.0f, 3.0f);
+    }
+}
+
+// =============================================================================
+// WaveformViewComponent
+// =============================================================================
+
+WaveformViewComponent::WaveformViewComponent (VocalClonerAudioProcessor& proc)
+    : processor (proc)
+{
+}
+
+void WaveformViewComponent::setDisplayData (std::shared_ptr<const juce::AudioBuffer<float>> dryBuf,
+                                            std::shared_ptr<const juce::AudioBuffer<float>> tunedBuf,
+                                            std::shared_ptr<const juce::AudioBuffer<float>> clonedBuf,
+                                            float fadeIn,
+                                            float fadeOut,
+                                            double sr,
+                                            bool recordingNow,
+                                            double recordSeconds,
+                                            float auditionNormPos)
+{
+    dry = std::move (dryBuf);
+    tuned = std::move (tunedBuf);
+    cloned = std::move (clonedBuf);
+    fadeInMs = fadeIn;
+    fadeOutMs = fadeOut;
+    sampleRate = (sr > 0.0) ? sr : 44100.0;
+    isRecording = recordingNow;
+    recordingSeconds = recordSeconds;
+    playheadNorm = auditionNormPos;
+    repaint();
+}
+
+void WaveformViewComponent::paint (juce::Graphics& g)
+{
+    auto area = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (DJ101LookAndFeel::kBgObsidian);
+    g.fillRoundedRectangle (area, 8.0f);
+
+    // Subtle grid lines
+    g.setColour (DJ101LookAndFeel::kBorderChrome.withAlpha (0.28f));
+    g.drawHorizontalLine (static_cast<int> (area.getCentreY()), area.getX() + 6.0f, area.getRight() - 6.0f);
+
+    auto drawBuffer = [&] (const juce::AudioBuffer<float>& buf, juce::Colour colour, float alpha)
+    {
+        const int totalSamples = buf.getNumSamples();
+        const int w = static_cast<int> (area.getWidth()) - 12;
+        if (totalSamples <= 0 || w <= 4)
+            return;
+
+        const float midY = area.getCentreY();
+        const float halfH = area.getHeight() * 0.42f;
+        const float* data = buf.getReadPointer (0);
+
+        g.setColour (colour.withAlpha (alpha));
+        const double samplesPerPixel = static_cast<double> (totalSamples) / static_cast<double> (w);
+
+        for (int px = 0; px < w; ++px)
+        {
+            const int s0 = static_cast<int> (px * samplesPerPixel);
+            const int s1 = std::min (totalSamples, std::max (s0 + 1, static_cast<int> ((px + 1) * samplesPerPixel)));
+            float peak = 0.0f;
+            for (int i = s0; i < s1; ++i)
+                peak = std::max (peak, std::abs (data[i]));
+
+            const float h = std::max (1.0f, peak * halfH);
+            const float x = area.getX() + 6.0f + static_cast<float> (px);
+            g.drawVerticalLine (static_cast<int> (x), midY - h, midY + h);
+        }
+    };
+
+    if (isRecording)
+    {
+        g.setColour (DJ101LookAndFeel::kRecordRed.withAlpha (0.14f));
+        g.fillRoundedRectangle (area, 8.0f);
+        g.setColour (DJ101LookAndFeel::kRecordRed);
+        g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
+        g.drawText ("REC  RECORDING VOCAL TAKE  (" + juce::String (recordingSeconds, 2) + " s)",
+                    area, juce::Justification::centred);
+    }
+    else if (dry == nullptr && cloned == nullptr)
+    {
+        g.setColour (DJ101LookAndFeel::kSilverMuted);
+        g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::plain)));
+        g.drawText ("Record a vocal punch-in or drop a WAV / MP3 file here",
+                    area, juce::Justification::centred);
+    }
+    else
+    {
+        if (dry != nullptr)
+            drawBuffer (*dry, DJ101LookAndFeel::kSilverMuted, cloned != nullptr ? 0.35f : 0.78f);
+        if (tuned != nullptr && cloned == nullptr)
+            drawBuffer (*tuned, DJ101LookAndFeel::kInTuneGreen, 0.72f);
+        if (cloned != nullptr)
+            drawBuffer (*cloned, DJ101LookAndFeel::kElectricBlue, 0.92f);
+
+        // Draw punch-in fade-in / fade-out envelopes
+        const int refLen = (cloned != nullptr) ? cloned->getNumSamples() : (dry != nullptr ? dry->getNumSamples() : 0);
+        if (refLen > 0)
+        {
+            const float totalMs = static_cast<float> (refLen) * 1000.0f / static_cast<float> (sampleRate);
+            const float fiFrac = juce::jlimit (0.0f, 0.35f, fadeInMs / std::max (1.0f, totalMs));
+            const float foFrac = juce::jlimit (0.0f, 0.35f, fadeOutMs / std::max (1.0f, totalMs));
+
+            const float leftX = area.getX() + 6.0f;
+            const float rightX = area.getRight() - 6.0f;
+            const float span = rightX - leftX;
+
+            g.setColour (DJ101LookAndFeel::kChromeWhite.withAlpha (0.55f));
+            g.drawLine (leftX, area.getBottom() - 6.0f, leftX + span * fiFrac, area.getY() + 6.0f, 1.2f);
+            g.drawLine (rightX - span * foFrac, area.getY() + 6.0f, rightX, area.getBottom() - 6.0f, 1.2f);
+        }
+
+        // Legend pills
+        g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+        float lx = area.getX() + 10.0f;
+        const float ly = area.getY() + 6.0f;
+        if (dry != nullptr)
+        {
+            g.setColour (DJ101LookAndFeel::kSilverMuted);
+            g.drawText ("DRY", static_cast<int> (lx), static_cast<int> (ly), 36, 14, juce::Justification::left);
+            lx += 38.0f;
+        }
+        if (tuned != nullptr)
+        {
+            g.setColour (DJ101LookAndFeel::kInTuneGreen);
+            g.drawText ("TUNED", static_cast<int> (lx), static_cast<int> (ly), 46, 14, juce::Justification::left);
+            lx += 48.0f;
+        }
+        if (cloned != nullptr)
+        {
+            g.setColour (DJ101LookAndFeel::kElectricBlue);
+            g.drawText ("CLONED", static_cast<int> (lx), static_cast<int> (ly), 56, 14, juce::Justification::left);
+        }
+
+        // Audition playhead
+        if (playheadNorm >= 0.0f && playheadNorm <= 1.0f)
+        {
+            const float px = area.getX() + 6.0f + playheadNorm * (area.getWidth() - 12.0f);
+            g.setColour (DJ101LookAndFeel::kChromeWhite);
+            g.drawVerticalLine (static_cast<int> (px), area.getY() + 4.0f, area.getBottom() - 4.0f);
+        }
+    }
+
+    g.setColour (dragOver ? DJ101LookAndFeel::kElectricBlue
+                          : (isRecording ? DJ101LookAndFeel::kRecordRed : DJ101LookAndFeel::kBorderChrome));
+    g.drawRoundedRectangle (area, 8.0f, dragOver || isRecording ? 2.0f : 1.2f);
+}
+
+bool WaveformViewComponent::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+        if (f.endsWithIgnoreCase (".wav") || f.endsWithIgnoreCase (".mp3") || f.endsWithIgnoreCase (".flac") || f.endsWithIgnoreCase (".aif"))
+            return true;
+    return false;
+}
+
+void WaveformViewComponent::fileDragEnter (const juce::StringArray&, int, int) { dragOver = true; repaint(); }
+void WaveformViewComponent::fileDragExit (const juce::StringArray&)            { dragOver = false; repaint(); }
+
+void WaveformViewComponent::filesDropped (const juce::StringArray& files, int, int)
+{
+    dragOver = false;
+    if (! files.isEmpty())
+    {
+        juce::String err;
+        processor.importAudioFile (juce::File (files[0]), err);
+    }
+    repaint();
+}
+
+// =============================================================================
+// ClipListModel
+// =============================================================================
+
+ClipListModel::ClipListModel (VocalClonerAudioProcessor& proc, std::function<void()> onRefresh)
+    : processor (proc), refreshCallback (std::move (onRefresh))
+{
+}
+
+void ClipListModel::setClips (std::vector<vocalcloner::VocalClip> newClips)
+{
+    clips = std::move (newClips);
+}
+
+void ClipListModel::paintListBoxItem (int rowNumber, juce::Graphics& g, int width, int height, bool rowIsSelected)
+{
+    if (rowNumber < 0 || rowNumber >= static_cast<int> (clips.size()))
+        return;
+
+    const auto& c = clips[static_cast<size_t> (rowNumber)];
+    auto area = juce::Rectangle<int> (0, 0, width, height).reduced (3, 2);
+
+    g.setColour (rowIsSelected ? DJ101LookAndFeel::kRoyalBlue.withAlpha (0.28f) : DJ101LookAndFeel::kPanelRaised);
+    g.fillRoundedRectangle (area.toFloat(), 5.0f);
+    if (rowIsSelected)
+    {
+        g.setColour (DJ101LookAndFeel::kElectricBlue);
+        g.drawRoundedRectangle (area.toFloat(), 5.0f, 1.2f);
+    }
+
+    // Enable checkbox area [6..24]
+    const juce::Rectangle<float> checkRect (static_cast<float> (area.getX() + 8),
+                                            static_cast<float> (area.getCentreY() - 7), 14.0f, 14.0f);
+    g.setColour (c.enabled ? DJ101LookAndFeel::kRoyalBlue : DJ101LookAndFeel::kBgObsidian);
+    g.fillRoundedRectangle (checkRect, 3.0f);
+    g.setColour (DJ101LookAndFeel::kChromeWhite.withAlpha (0.7f));
+    g.drawRoundedRectangle (checkRect, 3.0f, 1.0f);
+    if (c.enabled)
+    {
+        juce::Path tick;
+        tick.startNewSubPath (checkRect.getX() + 3.0f, checkRect.getCentreY());
+        tick.lineTo (checkRect.getCentreX() - 0.5f, checkRect.getBottom() - 3.5f);
+        tick.lineTo (checkRect.getRight() - 3.0f, checkRect.getY() + 3.5f);
+        g.setColour (DJ101LookAndFeel::kChromeWhite);
+        g.strokePath (tick, juce::PathStrokeType (1.8f));
+    }
+
+    // Delete 'X' area [width-28..width-6]
+    const juce::Rectangle<int> delRect (area.getRight() - 24, area.getY() + 4, 20, area.getHeight() - 8);
+    g.setColour (DJ101LookAndFeel::kSilverMuted);
+    g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+    g.drawText ("X", delRect, juce::Justification::centred);
+
+    // Status pill
+    juce::Colour pillCol = DJ101LookAndFeel::kSilverMuted;
+    juce::String pillText = "RECORDED";
+    switch (c.state)
+    {
+        case vocalcloner::ClipState::Recorded:   pillCol = DJ101LookAndFeel::kSilverMuted;  pillText = "DRY"; break;
+        case vocalcloner::ClipState::Converting: pillCol = DJ101LookAndFeel::kWarnAmber;    pillText = "CLONING"; break;
+        case vocalcloner::ClipState::Ready:      pillCol = DJ101LookAndFeel::kInTuneGreen;  pillText = "CLONED"; break;
+        case vocalcloner::ClipState::Failed:     pillCol = DJ101LookAndFeel::kRecordRed;    pillText = "ERROR"; break;
+    }
+
+    const juce::Rectangle<int> pillRect (delRect.getX() - 68, area.getCentreY() - 9, 64, 18);
+    g.setColour (pillCol.withAlpha (0.18f));
+    g.fillRoundedRectangle (pillRect.toFloat(), 4.0f);
+    g.setColour (pillCol);
+    g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+    g.drawText (pillText, pillRect, juce::Justification::centred);
+
+    // Clip title & details
+    const double durSec = (c.sampleRate > 0.0) ? static_cast<double> (c.getLengthInSamples()) / c.sampleRate : 0.0;
+    const double startSec = (c.sampleRate > 0.0) ? static_cast<double> (c.startSampleInHost) / c.sampleRate : 0.0;
+    juce::String info = c.name + "  |  " + juce::String (durSec, 1) + "s @ " + juce::String (startSec, 2) + "s";
+    if (c.pitchSummary.isNotEmpty())
+        info += "  [" + c.pitchSummary + "]";
+
+    g.setColour (c.enabled ? DJ101LookAndFeel::kChromeWhite : DJ101LookAndFeel::kSilverMuted);
+    g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+    g.drawText (info,
+                area.getX() + 28, area.getY(),
+                pillRect.getX() - (area.getX() + 32), area.getHeight(),
+                juce::Justification::centredLeft, true);
+}
+
+void ClipListModel::listBoxItemClicked (int row, const juce::MouseEvent& e)
+{
+    if (row < 0 || row >= static_cast<int> (clips.size()))
+        return;
+
+    const auto& c = clips[static_cast<size_t> (row)];
+    if (e.x < 30)
+    {
+        processor.getClipEngine().setClipEnabled (c.id, ! c.enabled);
+        if (refreshCallback) refreshCallback();
+        return;
+    }
+
+    if (e.x > e.eventComponent->getWidth() - 32)
+    {
+        processor.getClipEngine().removeClip (c.id);
+        if (processor.getSelectedClipId() == c.id)
+            processor.setSelectedClipId (0);
+        if (refreshCallback) refreshCallback();
+        return;
+    }
+
+    processor.setSelectedClipId (c.id);
+}
+
+void ClipListModel::selectedRowsChanged (int lastRowSelected)
+{
+    if (lastRowSelected >= 0 && lastRowSelected < static_cast<int> (clips.size()))
+        processor.setSelectedClipId (clips[static_cast<size_t> (lastRowSelected)].id);
+}
+
+// =============================================================================
+// VocalClonerAudioProcessorEditor
+// =============================================================================
+
+VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAudioProcessor& p)
+    : AudioProcessorEditor (&p),
+      audioProcessor (p),
+      waveformView (p)
+{
+    setLookAndFeel (&lookAndFeel);
+    logoImage = juce::ImageCache::getFromMemory (VocalClonerData::dj101_logo_png, VocalClonerData::dj101_logo_pngSize);
+
+    // Header
+    addAndMakeVisible (tunerView);
+    configureRotaryKnob (dryWetSlider, dryWetLabel, "DRY / WET", "");
+    configureRotaryKnob (outputGainSlider, outputGainLabel, "OUTPUT", " dB");
+    addAndMakeVisible (bypassButton);
+
+    // Left column: Waveform & punch-in transport
+    addAndMakeVisible (waveformView);
+
+    recordButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kRecordRed.darker (0.2f));
+    recordButton.onClick = [this]()
+    {
+        if (audioProcessor.isRecording() || audioProcessor.isArmedWaitingForDaw())
+            audioProcessor.stopRecording();
+        else
+            audioProcessor.startRecordingOrArm (autoPunchToggle.getToggleState());
+    };
+    addAndMakeVisible (recordButton);
+
+    stopRecButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    stopRecButton.onClick = [this]()
+    {
+        audioProcessor.stopRecording();
+        audioProcessor.getClipEngine().stopAudition();
+    };
+    addAndMakeVisible (stopRecButton);
+
+    autoPunchToggle.setToggleState (true, juce::dontSendNotification);
+    addAndMakeVisible (autoPunchToggle);
+
+    loadWavButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    loadWavButton.onClick = [this]()
+    {
+        fileChooser = std::make_unique<juce::FileChooser> ("Select Vocal Audio File", juce::File {}, "*.wav;*.mp3;*.flac;*.aif");
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      const auto f = fc.getResult();
+                                      if (f.existsAsFile())
+                                      {
+                                          juce::String err;
+                                          audioProcessor.importAudioFile (f, err);
+                                      }
+                                  });
+    };
+    addAndMakeVisible (loadWavButton);
+
+    exportWavButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    exportWavButton.onClick = [this]()
+    {
+        const int clipId = audioProcessor.getSelectedClipId();
+        if (clipId <= 0)
+            return;
+
+        const auto src = static_cast<vocalcloner::AuditionSource> (std::max (0, auditionSourceBox.getSelectedItemIndex()));
+        fileChooser = std::make_unique<juce::FileChooser> ("Export Vocal Clip as WAV", juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("dj101_cloned_vocal.wav"), "*.wav");
+        fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this, clipId, src] (const juce::FileChooser& fc)
+                                  {
+                                      const auto f = fc.getResult();
+                                      if (f != juce::File {})
+                                      {
+                                          juce::String err;
+                                          audioProcessor.exportClipToWav (clipId, src, f, err);
+                                      }
+                                  });
+    };
+    addAndMakeVisible (exportWavButton);
+
+    convertButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kRoyalBlue);
+    convertButton.onClick = [this]()
+    {
+        if (audioProcessor.isBusy())
+            audioProcessor.cancelActiveJob();
+        else
+            audioProcessor.convertClipAsync (audioProcessor.getSelectedClipId());
+    };
+    addAndMakeVisible (convertButton);
+
+    auditionButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    auditionButton.onClick = [this]()
+    {
+        if (audioProcessor.getClipEngine().isAuditionPlaying())
+        {
+            audioProcessor.getClipEngine().stopAudition();
+        }
+        else
+        {
+            const auto src = static_cast<vocalcloner::AuditionSource> (std::max (0, auditionSourceBox.getSelectedItemIndex()));
+            audioProcessor.getClipEngine().startAudition (audioProcessor.getSelectedClipId(), src);
+        }
+    };
+    addAndMakeVisible (auditionButton);
+
+    auditionSourceBox.addItem ("Cloned Vocal", 1);
+    auditionSourceBox.addItem ("Tuned Dry", 2);
+    auditionSourceBox.addItem ("Original Dry", 3);
+    auditionSourceBox.setSelectedId (1, juce::dontSendNotification);
+    addAndMakeVisible (auditionSourceBox);
+
+    punchFadeSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    punchFadeSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 48, 20);
+    punchFadeSlider.setTextValueSuffix (" ms");
+    punchFadeSlider.onValueChange = [this]()
+    {
+        const float ms = static_cast<float> (punchFadeSlider.getValue());
+        const int id = audioProcessor.getSelectedClipId();
+        if (id > 0)
+            audioProcessor.getClipEngine().setClipFadeMs (id, ms, ms);
+    };
+    addAndMakeVisible (punchFadeSlider);
+
+    punchFadeLabel.setText ("Punch Fade", juce::dontSendNotification);
+    punchFadeLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    punchFadeLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kSilverMuted);
+    addAndMakeVisible (punchFadeLabel);
+
+    clearClipsButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    clearClipsButton.onClick = [this]()
+    {
+        audioProcessor.getClipEngine().clearAllClips();
+        audioProcessor.setSelectedClipId (0);
+        syncFromProcessor();
+    };
+    addAndMakeVisible (clearClipsButton);
+
+    clipListModel = std::make_unique<ClipListModel> (audioProcessor, [this]() { syncFromProcessor(); });
+    clipListBox.setModel (clipListModel.get());
+    clipListBox.setRowHeight (30);
+    clipListBox.setOutlineThickness (1);
+    addAndMakeVisible (clipListBox);
+
+    // Right Column Card 1: Optional Pitch Correction
+    addAndMakeVisible (pitchEnabledToggle);
+    addAndMakeVisible (pitchLiveToggle);
+
+    keyLabel.setText ("Key", juce::dontSendNotification);
+    keyLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    keyLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kSilverMuted);
+    addAndMakeVisible (keyLabel);
+
+    scaleLabel.setText ("Scale", juce::dontSendNotification);
+    scaleLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    scaleLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kSilverMuted);
+    addAndMakeVisible (scaleLabel);
+
+    keyBox.addItemList (vocalcloner::PitchCorrector::getKeyNames(), 1);
+    addAndMakeVisible (keyBox);
+
+    scaleBox.addItemList (vocalcloner::PitchCorrector::getScaleNames(), 1);
+    addAndMakeVisible (scaleBox);
+
+    configureRotaryKnob (pitchStrengthSlider, pitchStrengthLabel, "STRENGTH", "");
+    configureRotaryKnob (pitchRetuneSlider, pitchRetuneLabel, "RETUNE", " ms");
+
+    previewPitchButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    previewPitchButton.onClick = [this]() { audioProcessor.previewPitchCorrectionAsync (audioProcessor.getSelectedClipId()); };
+    addAndMakeVisible (previewPitchButton);
+
+    pitchSummaryLabel.setText ("Tunes off-key notes with TD-PSOLA before upload.", juce::dontSendNotification);
+    pitchSummaryLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::plain)));
+    pitchSummaryLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kSilverMuted);
+    addAndMakeVisible (pitchSummaryLabel);
+
+    // Right Column Card 2: Cloud Voice Provider
+    auto setupFieldLabel = [this] (juce::Label& lbl, const juce::String& txt)
+    {
+        lbl.setText (txt, juce::dontSendNotification);
+        lbl.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        lbl.setColour (juce::Label::textColourId, DJ101LookAndFeel::kSilverMuted);
+        addAndMakeVisible (lbl);
+    };
+
+    setupFieldLabel (providerLabel, "Provider");
+    setupFieldLabel (apiKeyLabel, "API Key (stored locally)");
+    setupFieldLabel (voiceModelLabel, "Voice Model");
+    setupFieldLabel (manualVoiceIdLabel, "Voice ID");
+    setupFieldLabel (customUrlLabel, "Custom URL");
+
+    providerBox.addItem ("Kits AI (Singing)", 1);
+    providerBox.addItem ("ElevenLabs", 2);
+    providerBox.addItem ("Custom HTTP", 3);
+    providerBox.onChange = [this]() { updateProviderFields(); };
+    addAndMakeVisible (providerBox);
+
+    apiKeyEditor.setPasswordCharacter (0x2022);
+    apiKeyEditor.setTextToShowWhenEmpty ("Paste API key here...", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
+    apiKeyEditor.onFocusLost = [this]() { audioProcessor.setActiveApiKey (apiKeyEditor.getText()); };
+    apiKeyEditor.onReturnKey = [this]() { audioProcessor.setActiveApiKey (apiKeyEditor.getText()); };
+    addAndMakeVisible (apiKeyEditor);
+
+    showKeyToggle.onClick = [this]()
+    {
+        apiKeyEditor.setPasswordCharacter (showKeyToggle.getToggleState() ? 0 : 0x2022);
+        apiKeyEditor.repaint();
+    };
+    addAndMakeVisible (showKeyToggle);
+
+    refreshVoicesButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kRoyalBlue.darker (0.2f));
+    refreshVoicesButton.onClick = [this]()
+    {
+        audioProcessor.setActiveApiKey (apiKeyEditor.getText());
+        if (audioProcessor.getCurrentProvider() == vocalcloner::ProviderType::CustomHttp)
+        {
+            audioProcessor.getUserConfig().customEndpointUrl = customUrlEditor.getText().trim();
+            audioProcessor.saveUserConfig();
+        }
+        audioProcessor.refreshVoicesAsync();
+    };
+    addAndMakeVisible (refreshVoicesButton);
+
+    voiceModelBox.setTextWhenNothingSelected ("Click Refresh Voices or enter Voice ID...");
+    voiceModelBox.onChange = [this]()
+    {
+        if (updatingVoiceCombo)
+            return;
+        const int idx = voiceModelBox.getSelectedItemIndex();
+        const auto& voices = audioProcessor.getAvailableVoices();
+        if (idx >= 0 && idx < static_cast<int> (voices.size()))
+        {
+            const auto& v = voices[static_cast<size_t> (idx)];
+            manualVoiceIdEditor.setText (v.id, juce::dontSendNotification);
+            audioProcessor.setSelectedVoice (v.id, v.name);
+        }
+    };
+    addAndMakeVisible (voiceModelBox);
+
+    manualVoiceIdEditor.setTextToShowWhenEmpty ("e.g. 1014961 or voice_id", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
+    manualVoiceIdEditor.onFocusLost = [this]() { audioProcessor.setSelectedVoice (manualVoiceIdEditor.getText(), manualVoiceIdEditor.getText()); };
+    manualVoiceIdEditor.onReturnKey = [this]() { audioProcessor.setSelectedVoice (manualVoiceIdEditor.getText(), manualVoiceIdEditor.getText()); };
+    addAndMakeVisible (manualVoiceIdEditor);
+
+    customUrlEditor.setText (audioProcessor.getUserConfig().customEndpointUrl, juce::dontSendNotification);
+    customUrlEditor.onFocusLost = [this]()
+    {
+        audioProcessor.getUserConfig().customEndpointUrl = customUrlEditor.getText().trim();
+        audioProcessor.saveUserConfig();
+    };
+    addAndMakeVisible (customUrlEditor);
+
+    configureRotaryKnob (pitchShiftSlider, pitchShiftLabel, "PITCH SHIFT", " st");
+    configureRotaryKnob (convStrengthSlider, convStrengthLabel, "STRENGTH", "");
+    configureRotaryKnob (modelMixSlider, modelMixLabel, "MODEL MIX", "");
+
+    addAndMakeVisible (removeNoiseToggle);
+    addAndMakeVisible (expressiveToggle);
+
+    // Footer status
+    statusLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+    statusLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kChromeWhite);
+    addAndMakeVisible (statusLabel);
+
+    // Bind APVTS attachments
+    using P = VocalClonerAudioProcessor::ParamIDs;
+    dryWetAttach       = std::make_unique<SliderAttach> (audioProcessor.apvts, P::dryWet, dryWetSlider);
+    outputGainAttach   = std::make_unique<SliderAttach> (audioProcessor.apvts, P::outputGain, outputGainSlider);
+    punchFadeAttach    = std::make_unique<SliderAttach> (audioProcessor.apvts, P::punchFadeMs, punchFadeSlider);
+    bypassAttach       = std::make_unique<ButtonAttach> (audioProcessor.apvts, P::bypassClips, bypassButton);
+
+    pitchEnabledAttach  = std::make_unique<ButtonAttach> (audioProcessor.apvts, P::pitchEnabled, pitchEnabledToggle);
+    pitchLiveAttach     = std::make_unique<ButtonAttach> (audioProcessor.apvts, P::pitchLive, pitchLiveToggle);
+    keyAttach           = std::make_unique<ComboAttach>  (audioProcessor.apvts, P::pitchKey, keyBox);
+    scaleAttach         = std::make_unique<ComboAttach>  (audioProcessor.apvts, P::pitchScale, scaleBox);
+    pitchStrengthAttach = std::make_unique<SliderAttach> (audioProcessor.apvts, P::pitchStrength, pitchStrengthSlider);
+    pitchRetuneAttach   = std::make_unique<SliderAttach> (audioProcessor.apvts, P::pitchRetuneMs, pitchRetuneSlider);
+
+    providerAttach     = std::make_unique<ComboAttach>  (audioProcessor.apvts, P::provider, providerBox);
+    pitchShiftAttach   = std::make_unique<SliderAttach> (audioProcessor.apvts, P::pitchShift, pitchShiftSlider);
+    convStrengthAttach = std::make_unique<SliderAttach> (audioProcessor.apvts, P::conversionStrength, convStrengthSlider);
+    modelMixAttach     = std::make_unique<SliderAttach> (audioProcessor.apvts, P::modelVolumeMix, modelMixSlider);
+    removeNoiseAttach  = std::make_unique<ButtonAttach> (audioProcessor.apvts, P::removeNoise, removeNoiseToggle);
+    expressiveAttach   = std::make_unique<ButtonAttach> (audioProcessor.apvts, P::expressiveSinging, expressiveToggle);
+
+    audioProcessor.onStateChanged = [this]() { syncFromProcessor(); };
+
+    updateProviderFields();
+    syncFromProcessor();
+
+    setResizable (true, true);
+    setResizeLimits (860, 600, 1400, 960);
+    setSize (980, 680);
+
+    startTimerHz (30);
+}
+
+VocalClonerAudioProcessorEditor::~VocalClonerAudioProcessorEditor()
+{
+    stopTimer();
+    audioProcessor.onStateChanged = nullptr;
+    setLookAndFeel (nullptr);
+}
+
+void VocalClonerAudioProcessorEditor::configureRotaryKnob (juce::Slider& slider,
+                                                           juce::Label& label,
+                                                           const juce::String& text,
+                                                           const juce::String& suffix)
+{
+    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 16);
+    if (suffix.isNotEmpty())
+        slider.setTextValueSuffix (suffix);
+    addAndMakeVisible (slider);
+
+    label.setText (text, juce::dontSendNotification);
+    label.setJustificationType (juce::Justification::centred);
+    label.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+    label.setColour (juce::Label::textColourId, DJ101LookAndFeel::kSilverMuted);
+    addAndMakeVisible (label);
+}
+
+void VocalClonerAudioProcessorEditor::updateProviderFields()
+{
+    const auto provider = audioProcessor.getCurrentProvider();
+    apiKeyEditor.setText (audioProcessor.getActiveApiKey(), juce::dontSendNotification);
+
+    const bool isCustom = (provider == vocalcloner::ProviderType::CustomHttp);
+    const bool isEleven = (provider == vocalcloner::ProviderType::ElevenLabs);
+
+    customUrlLabel.setVisible (isCustom);
+    customUrlEditor.setVisible (isCustom);
+    expressiveToggle.setVisible (isEleven);
+    modelMixSlider.setEnabled (provider == vocalcloner::ProviderType::KitsAi);
+    modelMixLabel.setEnabled (provider == vocalcloner::ProviderType::KitsAi);
+
+    resized();
+}
+
+void VocalClonerAudioProcessorEditor::syncFromProcessor()
+{
+    // Update clip list
+    auto clips = audioProcessor.getClipEngine().getClipsSnapshot();
+    clipListModel->setClips (clips);
+    clipListBox.updateContent();
+
+    const int selId = audioProcessor.getSelectedClipId();
+    int selRow = -1;
+    for (int i = 0; i < static_cast<int> (clips.size()); ++i)
+        if (clips[static_cast<size_t> (i)].id == selId)
+            selRow = i;
+    if (selRow >= 0)
+        clipListBox.selectRow (selRow, false, true);
+
+    // Update voice list combo
+    updatingVoiceCombo = true;
+    voiceModelBox.clear (juce::dontSendNotification);
+    const auto& voices = audioProcessor.getAvailableVoices();
+    int selectedVoiceIdx = -1;
+    for (int i = 0; i < static_cast<int> (voices.size()); ++i)
+    {
+        const auto& v = voices[static_cast<size_t> (i)];
+        const juce::String label = v.isCustomClone ? ("[Clone] " + v.name) : v.name;
+        voiceModelBox.addItem (label, i + 1);
+        if (v.id == audioProcessor.getSelectedVoiceId())
+            selectedVoiceIdx = i;
+    }
+    if (selectedVoiceIdx >= 0)
+        voiceModelBox.setSelectedItemIndex (selectedVoiceIdx, juce::dontSendNotification);
+    updatingVoiceCombo = false;
+
+    if (! manualVoiceIdEditor.hasKeyboardFocus (false))
+        manualVoiceIdEditor.setText (audioProcessor.getSelectedVoiceId(), juce::dontSendNotification);
+
+    // Update buttons & status
+    const bool busy = audioProcessor.isBusy();
+    convertButton.setButtonText (busy ? "CANCEL" : "CLONE VOCAL");
+    convertButton.setColour (juce::TextButton::buttonColourId,
+                             busy ? DJ101LookAndFeel::kWarnAmber.darker (0.3f) : DJ101LookAndFeel::kRoyalBlue);
+
+    const bool rec = audioProcessor.isRecording();
+    const bool armed = audioProcessor.isArmedWaitingForDaw();
+    recordButton.setButtonText (rec ? "RECORDING..." : (armed ? "ARMED (WAIT DAW)" : "REC / PUNCH"));
+
+    if (const auto* clip = audioProcessor.getClipEngine().findClip (selId))
+    {
+        if (clip->pitchSummary.isNotEmpty())
+            pitchSummaryLabel.setText (clip->pitchSummary, juce::dontSendNotification);
+    }
+
+    statusLabel.setText (audioProcessor.getGlobalStatusText(), juce::dontSendNotification);
+    statusLabel.setColour (juce::Label::textColourId,
+                           audioProcessor.isGlobalStatusError() ? DJ101LookAndFeel::kRecordRed
+                                                                : DJ101LookAndFeel::kChromeWhite);
+    repaint();
+}
+
+void VocalClonerAudioProcessorEditor::timerCallback()
+{
+    const bool pitchOn = audioProcessor.apvts.getRawParameterValue (VocalClonerAudioProcessor::ParamIDs::pitchEnabled)->load() > 0.5f;
+    tunerView.updateTelemetry (audioProcessor.getLiveTelemetry(), pitchOn);
+
+    const bool rec = audioProcessor.isRecording();
+    const bool aud = audioProcessor.getClipEngine().isAuditionPlaying();
+    const bool busy = audioProcessor.isBusy();
+
+    // Spin the DJ 101 vinyl emblem smoothly while active
+    if (rec || aud || busy)
+    {
+        vinylAngleRadians += busy ? 0.09f : 0.045f;
+        if (vinylAngleRadians > juce::MathConstants<float>::twoPi)
+            vinylAngleRadians -= juce::MathConstants<float>::twoPi;
+        repaint (10, 8, 96, 84);
+    }
+
+    auditionButton.setButtonText (aud ? "Stop Audition" : "Audition");
+
+    const auto* clip = audioProcessor.getClipEngine().findClip (audioProcessor.getSelectedClipId());
+    float playheadNorm = -1.0f;
+    if (aud && clip != nullptr && clip->getLengthInSamples() > 0)
+        playheadNorm = static_cast<float> (audioProcessor.getClipEngine().getAuditionPositionSamples())
+                       / static_cast<float> (clip->getLengthInSamples());
+
+    const double sr = audioProcessor.getHostSampleRate();
+    const double recSecs = static_cast<double> (audioProcessor.getClipEngine().getRecordingLengthSamples()) / std::max (1.0, sr);
+
+    waveformView.setDisplayData (clip != nullptr ? clip->rawAudio : nullptr,
+                                 clip != nullptr ? clip->tunedAudio : nullptr,
+                                 clip != nullptr ? clip->convertedAudio : nullptr,
+                                 clip != nullptr ? clip->fadeInMs : 25.0f,
+                                 clip != nullptr ? clip->fadeOutMs : 25.0f,
+                                 sr,
+                                 rec,
+                                 recSecs,
+                                 playheadNorm);
+}
+
+void VocalClonerAudioProcessorEditor::paint (juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+
+    // Obsidian vinyl chassis gradient
+    juce::ColourGradient bgGrad (juce::Colour (0xff0b0f1b), 0.0f, 0.0f,
+                                 DJ101LookAndFeel::kBgObsidian, bounds.getWidth(), bounds.getHeight(), false);
+    g.setGradientFill (bgGrad);
+    g.fillRect (bounds);
+
+    // Header band with subtle electric royal blue vinyl glow
+    const auto headerArea = bounds.withHeight (96.0f);
+    juce::ColourGradient headerGlow (DJ101LookAndFeel::kRoyalBlue.withAlpha (0.28f), 70.0f, 48.0f,
+                                     juce::Colours::transparentBlack, 480.0f, 96.0f, true);
+    g.setGradientFill (headerGlow);
+    g.fillRect (headerArea);
+
+    // Decorative vinyl groove arcs in header background
+    g.setColour (DJ101LookAndFeel::kElectricBlue.withAlpha (0.12f));
+    for (float r = 46.0f; r <= 118.0f; r += 12.0f)
+        g.drawEllipse (54.0f - r, 48.0f - r, r * 2.0f, r * 2.0f, 1.0f);
+
+    // Draw embedded DJ 101 circular vinyl logo at full 100% opacity (spins during capture/clone/audition)
+    if (logoImage.isValid())
+    {
+        const juce::Rectangle<float> logoRect (12.0f, 8.0f, 82.0f, 82.0f);
+        g.setColour (DJ101LookAndFeel::kElectricBlue.withAlpha (0.35f));
+        g.drawEllipse (logoRect.expanded (1.5f), 1.5f);
+
+        g.saveState();
+        g.setOpacity (1.0f);
+        g.addTransform (juce::AffineTransform::rotation (vinylAngleRadians, logoRect.getCentreX(), logoRect.getCentreY()));
+        g.drawImage (logoImage, logoRect, juce::RectanglePlacement::centred);
+        g.restoreState();
+    }
+
+    // DJ 101 brand typography
+    g.setColour (DJ101LookAndFeel::kChromeWhite);
+    g.setFont (juce::Font (juce::FontOptions (23.0f, juce::Font::bold)));
+    g.drawText ("DJ 101  VOCAL CLONER", 106, 18, 300, 30, juce::Justification::centredLeft);
+
+    g.setColour (DJ101LookAndFeel::kElectricBlue.brighter (0.28f));
+    g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    g.drawText ("SINGING VOICE CLONING  |  PUNCH-IN  |  AUTO-PITCH", 106, 48, 340, 18, juce::Justification::centredLeft);
+
+    g.setColour (DJ101LookAndFeel::kSilverMuted);
+    g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::plain)));
+    g.drawText ("Kits AI  /  ElevenLabs  /  Custom RVC & Seed-VC", 106, 66, 320, 16, juce::Justification::centredLeft);
+
+    // Header bottom chrome divider
+    g.setColour (DJ101LookAndFeel::kRoyalBlue.withAlpha (0.65f));
+    g.drawHorizontalLine (96, 12.0f, bounds.getWidth() - 12.0f);
+
+    // Draw section cards
+    const int margin = 14;
+    const int bodyTop = 106;
+    const int footerH = 30;
+    const int bodyH = getHeight() - bodyTop - footerH - margin;
+    const int leftW = static_cast<int> ((getWidth() - margin * 3) * 0.54f);
+    const int rightX = margin * 2 + leftW;
+    const int rightW = getWidth() - rightX - margin;
+
+    auto drawCard = [&] (juce::Rectangle<int> rect, const juce::String& title, juce::Colour accent)
+    {
+        g.setColour (DJ101LookAndFeel::kPanelDark);
+        g.fillRoundedRectangle (rect.toFloat(), 9.0f);
+        g.setColour (DJ101LookAndFeel::kBorderChrome);
+        g.drawRoundedRectangle (rect.toFloat(), 9.0f, 1.1f);
+
+        // Top accent bar
+        g.setColour (accent);
+        g.fillRoundedRectangle (static_cast<float> (rect.getX() + 12),
+                                static_cast<float> (rect.getY() + 10),
+                                3.5f, 14.0f, 2.0f);
+
+        g.setColour (DJ101LookAndFeel::kChromeWhite);
+        g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        g.drawText (title, rect.getX() + 22, rect.getY() + 8, rect.getWidth() - 32, 18, juce::Justification::centredLeft);
+    };
+
+    drawCard ({ margin, bodyTop, leftW, bodyH }, "CAPTURE & PUNCH-IN TIMELINE", DJ101LookAndFeel::kElectricBlue);
+
+    const int pitchCardH = static_cast<int> (bodyH * 0.41f);
+    drawCard ({ rightX, bodyTop, rightW, pitchCardH }, "OPTIONAL PITCH CORRECTION (PRE-UPLOAD & LIVE)", DJ101LookAndFeel::kInTuneGreen);
+    drawCard ({ rightX, bodyTop + pitchCardH + 10, rightW, bodyH - pitchCardH - 10 }, "CLOUD VOICE ENGINE", DJ101LookAndFeel::kRoyalBlue);
+
+    // Footer bar background
+    const juce::Rectangle<float> footerRect (static_cast<float> (margin),
+                                             static_cast<float> (getHeight() - footerH - 4),
+                                             static_cast<float> (getWidth() - margin * 2),
+                                             static_cast<float> (footerH));
+    g.setColour (DJ101LookAndFeel::kPanelDark);
+    g.fillRoundedRectangle (footerRect, 6.0f);
+    g.setColour (DJ101LookAndFeel::kBorderChrome);
+    g.drawRoundedRectangle (footerRect, 6.0f, 1.0f);
+}
+
+void VocalClonerAudioProcessorEditor::resized()
+{
+    const int margin = 14;
+    const int w = getWidth();
+    const int h = getHeight();
+
+    // Header right controls
+    const int knobW = 72;
+    bypassButton.setBounds (w - margin - 82, 34, 82, 26);
+    outputGainLabel.setBounds (w - margin - 86 - knobW, 8, knobW, 14);
+    outputGainSlider.setBounds (w - margin - 86 - knobW, 20, knobW, 70);
+    dryWetLabel.setBounds (w - margin - 86 - knobW * 2 - 6, 8, knobW, 14);
+    dryWetSlider.setBounds (w - margin - 86 - knobW * 2 - 6, 20, knobW, 70);
+
+    const int tunerRight = dryWetSlider.getX() - 14;
+    const int tunerW = std::min (220, std::max (150, tunerRight - 435));
+    tunerView.setBounds (tunerRight - tunerW, 16, tunerW, 64);
+
+    // Body layout
+    const int bodyTop = 106;
+    const int footerH = 30;
+    const int bodyH = h - bodyTop - footerH - margin;
+    const int leftW = static_cast<int> ((w - margin * 3) * 0.54f);
+    const int rightX = margin * 2 + leftW;
+    const int rightW = w - rightX - margin;
+
+    // --- Left Card: Capture & Punch-in Clips ---
+    auto leftInner = juce::Rectangle<int> (margin, bodyTop, leftW, bodyH).reduced (12, 12);
+    leftInner.removeFromTop (22);
+
+    waveformView.setBounds (leftInner.removeFromTop (136));
+    leftInner.removeFromTop (8);
+
+    // Row 1: Rec / Stop / Auto-Punch / Clone CTA
+    auto row1 = leftInner.removeFromTop (32);
+    recordButton.setBounds (row1.removeFromLeft (114));
+    row1.removeFromLeft (6);
+    stopRecButton.setBounds (row1.removeFromLeft (56));
+    row1.removeFromLeft (8);
+    autoPunchToggle.setBounds (row1.removeFromLeft (144));
+    row1.removeFromLeft (6);
+    convertButton.setBounds (row1);
+    leftInner.removeFromTop (8);
+
+    // Row 2: Audition + Source + Load / Export
+    auto row2 = leftInner.removeFromTop (28);
+    auditionButton.setBounds (row2.removeFromLeft (92));
+    row2.removeFromLeft (6);
+    auditionSourceBox.setBounds (row2.removeFromLeft (118));
+    row2.removeFromLeft (8);
+    loadWavButton.setBounds (row2.removeFromLeft (84));
+    row2.removeFromLeft (6);
+    exportWavButton.setBounds (row2.removeFromLeft (90));
+    clearClipsButton.setBounds (row2.removeFromRight (56));
+    leftInner.removeFromTop (6);
+
+    // Row 3: Punch Crossfade slider
+    auto row3 = leftInner.removeFromTop (24);
+    punchFadeLabel.setBounds (row3.removeFromLeft (74));
+    punchFadeSlider.setBounds (row3);
+    leftInner.removeFromTop (8);
+
+    // Clips ListBox fills remaining space
+    clipListBox.setBounds (leftInner);
+
+    // --- Right Card 1: Optional Pitch Correction ---
+    const int pitchCardH = static_cast<int> (bodyH * 0.41f);
+    auto pitchInner = juce::Rectangle<int> (rightX, bodyTop, rightW, pitchCardH).reduced (12, 10);
+    pitchInner.removeFromTop (22);
+
+    auto pToggleRow = pitchInner.removeFromTop (24);
+    pitchEnabledToggle.setBounds (pToggleRow.removeFromLeft (pToggleRow.getWidth() / 2));
+    pitchLiveToggle.setBounds (pToggleRow);
+    pitchInner.removeFromTop (6);
+
+    auto pScaleRow = pitchInner.removeFromTop (26);
+    keyLabel.setBounds (pScaleRow.removeFromLeft (30));
+    keyBox.setBounds (pScaleRow.removeFromLeft (66));
+    pScaleRow.removeFromLeft (10);
+    scaleLabel.setBounds (pScaleRow.removeFromLeft (40));
+    scaleBox.setBounds (pScaleRow);
+    pitchInner.removeFromTop (8);
+
+    auto pBottom = pitchInner;
+    auto pKnobs = pBottom.removeFromLeft (160);
+    const int pkW = 76;
+    pitchStrengthLabel.setBounds (pKnobs.getX(), pKnobs.getY(), pkW, 14);
+    pitchStrengthSlider.setBounds (pKnobs.getX(), pKnobs.getY() + 12, pkW, std::min (74, pKnobs.getHeight() - 12));
+    pitchRetuneLabel.setBounds (pKnobs.getX() + pkW + 6, pKnobs.getY(), pkW, 14);
+    pitchRetuneSlider.setBounds (pKnobs.getX() + pkW + 6, pKnobs.getY() + 12, pkW, std::min (74, pKnobs.getHeight() - 12));
+
+    pBottom.removeFromLeft (8);
+    previewPitchButton.setBounds (pBottom.removeFromTop (30));
+    pBottom.removeFromTop (6);
+    pitchSummaryLabel.setBounds (pBottom);
+
+    // --- Right Card 2: Cloud Voice Engine ---
+    auto cloudInner = juce::Rectangle<int> (rightX, bodyTop + pitchCardH + 10, rightW, bodyH - pitchCardH - 10).reduced (12, 10);
+    cloudInner.removeFromTop (22);
+
+    auto provRow = cloudInner.removeFromTop (26);
+    providerLabel.setBounds (provRow.removeFromLeft (66));
+    providerBox.setBounds (provRow);
+    cloudInner.removeFromTop (6);
+
+    auto keyRow = cloudInner.removeFromTop (26);
+    apiKeyLabel.setBounds (keyRow.removeFromLeft (130));
+    showKeyToggle.setBounds (keyRow.removeFromRight (66));
+    keyRow.removeFromRight (4);
+    apiKeyEditor.setBounds (keyRow);
+    cloudInner.removeFromTop (6);
+
+    if (customUrlEditor.isVisible())
+    {
+        auto urlRow = cloudInner.removeFromTop (26);
+        customUrlLabel.setBounds (urlRow.removeFromLeft (78));
+        customUrlEditor.setBounds (urlRow);
+        cloudInner.removeFromTop (6);
+    }
+
+    auto voiceRow = cloudInner.removeFromTop (26);
+    voiceModelLabel.setBounds (voiceRow.removeFromLeft (78));
+    refreshVoicesButton.setBounds (voiceRow.removeFromRight (106));
+    voiceRow.removeFromRight (6);
+    voiceModelBox.setBounds (voiceRow);
+    cloudInner.removeFromTop (6);
+
+    auto manualRow = cloudInner.removeFromTop (24);
+    manualVoiceIdLabel.setBounds (manualRow.removeFromLeft (78));
+    manualVoiceIdEditor.setBounds (manualRow);
+    cloudInner.removeFromTop (8);
+
+    auto optRow = cloudInner.removeFromTop (24);
+    removeNoiseToggle.setBounds (optRow.removeFromLeft (optRow.getWidth() / 2));
+    expressiveToggle.setBounds (optRow);
+    cloudInner.removeFromTop (6);
+
+    // 3 Rotary knobs at bottom of Cloud card
+    auto knobsArea = cloudInner;
+    const int kSlotW = knobsArea.getWidth() / 3;
+    const int kHeight = std::min (74, std::max (56, knobsArea.getHeight() - 14));
+
+    auto placeKnob = [&] (int idx, juce::Slider& s, juce::Label& l)
+    {
+        const int kx = knobsArea.getX() + idx * kSlotW;
+        l.setBounds (kx, knobsArea.getY(), kSlotW, 14);
+        s.setBounds (kx + (kSlotW - 76) / 2, knobsArea.getY() + 12, 76, kHeight);
+    };
+    placeKnob (0, pitchShiftSlider, pitchShiftLabel);
+    placeKnob (1, convStrengthSlider, convStrengthLabel);
+    placeKnob (2, modelMixSlider, modelMixLabel);
+
+    // Footer status
+    statusLabel.setBounds (margin + 10, h - footerH - 4, w - margin * 2 - 20, footerH);
+}

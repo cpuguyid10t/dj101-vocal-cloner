@@ -1,0 +1,11 @@
+build/
+cmake-build-*/
+.DS_Store
+*.user
+*.suo
+*.log
+.vscode/
+.idea/
+config.json
+*.wav
+*.mp3

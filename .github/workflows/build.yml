@@ -1,0 +1,60 @@
+name: Build DJ 101 VocalCloner (macOS, Windows, Linux)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            name: macOS-Universal-AU-VST3
+            cmake_args: "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+          - os: windows-latest
+            name: Windows-x64-VST3
+            cmake_args: "-A x64"
+          - os: ubuntu-24.04
+            name: Linux-x64-VST3
+            cmake_args: ""
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libcurl4-openssl-dev libx11-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxcomposite-dev \
+            libfreetype-dev libfontconfig1-dev
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
+
+      - name: Build plugin and unit tests
+        run: cmake --build build --config Release --parallel
+
+      - name: Run unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Collect plugin artifacts
+        shell: bash
+        run: |
+          mkdir -p dist
+          find build/VocalCloner_artefacts -maxdepth 3 \( -name "*.vst3" -o -name "*.component" -o -name "*.app" -o -name "*.exe" \) -exec cp -R {} dist/ \; || true
+          ls -la dist
+
+      - name: Upload ${{ matrix.name }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: DJ101-VocalCloner-${{ matrix.name }}
+          path: dist/
