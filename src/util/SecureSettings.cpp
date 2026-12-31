@@ -28,6 +28,8 @@ LocalUserConfig SecureSettings::load (const juce::File& file)
         if (obj->hasProperty ("elevenLabsApiKey"))       cfg.elevenLabsApiKey = obj->getProperty ("elevenLabsApiKey").toString();
         if (obj->hasProperty ("customApiKey"))           cfg.customApiKey = obj->getProperty ("customApiKey").toString();
         if (obj->hasProperty ("customEndpointUrl"))      cfg.customEndpointUrl = obj->getProperty ("customEndpointUrl").toString();
+        if (obj->hasProperty ("dj101AccountEmail"))      cfg.dj101AccountEmail = obj->getProperty ("dj101AccountEmail").toString();
+        if (obj->hasProperty ("dj101SessionToken"))      cfg.dj101SessionToken = obj->getProperty ("dj101SessionToken").toString();
         if (obj->hasProperty ("kitsBaseUrl"))            cfg.kitsBaseUrl = obj->getProperty ("kitsBaseUrl").toString();
         if (obj->hasProperty ("elevenLabsBaseUrl"))      cfg.elevenLabsBaseUrl = obj->getProperty ("elevenLabsBaseUrl").toString();
         if (obj->hasProperty ("elevenLabsOutputFormat")) cfg.elevenLabsOutputFormat = obj->getProperty ("elevenLabsOutputFormat").toString();
@@ -45,6 +47,8 @@ bool SecureSettings::save (const LocalUserConfig& config, const juce::File& file
     obj->setProperty ("elevenLabsApiKey", config.elevenLabsApiKey);
     obj->setProperty ("customApiKey", config.customApiKey);
     obj->setProperty ("customEndpointUrl", config.customEndpointUrl);
+    obj->setProperty ("dj101AccountEmail", config.dj101AccountEmail);
+    obj->setProperty ("dj101SessionToken", config.dj101SessionToken);
     obj->setProperty ("kitsBaseUrl", config.kitsBaseUrl);
     obj->setProperty ("elevenLabsBaseUrl", config.elevenLabsBaseUrl);
     obj->setProperty ("elevenLabsOutputFormat", config.elevenLabsOutputFormat);

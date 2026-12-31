@@ -16,13 +16,215 @@ juce::String CustomHttpClient::deriveBaseUrl (const juce::String& endpointUrl)
     return clean;
 }
 
+juce::String CustomHttpClient::extractErrorDetail (const juce::String& responseBody, int httpStatus)
+{
+    const auto parsed = juce::JSON::parse (responseBody);
+    if (auto* obj = parsed.getDynamicObject())
+    {
+        const auto detail = obj->getProperty ("detail").toString().trim();
+        if (detail.isNotEmpty())
+            return detail;
+        const auto msg = obj->getProperty ("message").toString().trim();
+        if (msg.isNotEmpty())
+            return msg;
+    }
+
+    if (httpStatus == 401)
+        return "Please sign in to your DJ 101 account.";
+    if (httpStatus == 403)
+        return "Access denied. Check your invite code or account status.";
+    if (httpStatus == 429)
+        return "Beta usage limit reached. Contact DJ 101 for additional access.";
+
+    const auto snippet = responseBody.trim().substring (0, 200);
+    return snippet.isNotEmpty()
+               ? ("Request failed (HTTP " + juce::String (httpStatus) + "): " + snippet)
+               : ("Request failed (HTTP " + juce::String (httpStatus) + ").");
+}
+
+bool CustomHttpClient::parseAccountJson (const juce::String& jsonText, AccountSession& outSession)
+{
+    const auto parsed = juce::JSON::parse (jsonText);
+    auto* root = parsed.getDynamicObject();
+    if (root == nullptr)
+        return false;
+
+    const auto tok = root->getProperty ("token").toString().trim();
+    if (tok.isNotEmpty())
+        outSession.token = tok;
+
+    auto* userObj = root->getProperty ("user").getDynamicObject();
+    if (userObj == nullptr)
+        userObj = root;
+
+    const auto email = userObj->getProperty ("email").toString().trim();
+    if (email.isEmpty())
+        return false;
+
+    outSession.signedIn = true;
+    outSession.email = email;
+    outSession.role = userObj->getProperty ("role").toString().trim();
+    outSession.trainsUsed = static_cast<int> (userObj->getProperty ("trains_used"));
+    outSession.maxTrains = static_cast<int> (userObj->getProperty ("max_trains"));
+    outSession.conversionsUsed = static_cast<int> (userObj->getProperty ("conversions_used"));
+    outSession.maxConversions = static_cast<int> (userObj->getProperty ("max_conversions"));
+    return true;
+}
+
+namespace
+{
+bool postJsonAuthRequest (const juce::String& url,
+                          const juce::String& jsonPayload,
+                          AccountSession& outSession,
+                          juce::String& outError)
+{
+    int statusCode = 0;
+    auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                    .withHttpRequestCmd ("POST")
+                    .withExtraHeaders ("Content-Type: application/json\r\nAccept: application/json")
+                    .withConnectionTimeoutMs (20000)
+                    .withStatusCode (&statusCode)
+                    .withNumRedirectsToFollow (3);
+
+    auto stream = juce::URL (url).withPOSTData (jsonPayload).createInputStream (opts);
+    if (stream == nullptr)
+    {
+        outError = "Could not reach DJ 101 Voice Service. Check your internet connection.";
+        return false;
+    }
+
+    juce::MemoryBlock body;
+    stream->readIntoMemoryBlock (body);
+    const auto text = body.toString();
+
+    if (statusCode < 200 || statusCode >= 300)
+    {
+        outError = CustomHttpClient::extractErrorDetail (text, statusCode);
+        return false;
+    }
+
+    if (! CustomHttpClient::parseAccountJson (text, outSession) || outSession.token.isEmpty())
+    {
+        outError = "Unexpected response from DJ 101 Voice Service.";
+        return false;
+    }
+
+    return true;
+}
+} // namespace
+
+bool CustomHttpClient::registerAccount (const juce::String& endpointUrl,
+                                        const juce::String& email,
+                                        const juce::String& password,
+                                        const juce::String& inviteCode,
+                                        AccountSession& outSession,
+                                        juce::String& outError)
+{
+    const auto root = deriveBaseUrl (endpointUrl);
+    if (root.isEmpty())
+    {
+        outError = "101 Model service is not configured in this build.";
+        return false;
+    }
+
+    auto obj = std::make_unique<juce::DynamicObject>();
+    obj->setProperty ("email", email.trim());
+    obj->setProperty ("password", password);
+    obj->setProperty ("invite_code", inviteCode.trim());
+    const auto payload = juce::JSON::toString (juce::var (obj.release()), true);
+
+    return postJsonAuthRequest (root + "/auth/register", payload, outSession, outError);
+}
+
+bool CustomHttpClient::loginAccount (const juce::String& endpointUrl,
+                                     const juce::String& email,
+                                     const juce::String& password,
+                                     AccountSession& outSession,
+                                     juce::String& outError)
+{
+    const auto root = deriveBaseUrl (endpointUrl);
+    if (root.isEmpty())
+    {
+        outError = "101 Model service is not configured in this build.";
+        return false;
+    }
+
+    auto obj = std::make_unique<juce::DynamicObject>();
+    obj->setProperty ("email", email.trim());
+    obj->setProperty ("password", password);
+    const auto payload = juce::JSON::toString (juce::var (obj.release()), true);
+
+    return postJsonAuthRequest (root + "/auth/login", payload, outSession, outError);
+}
+
+bool CustomHttpClient::fetchAccountInfo (const juce::String& endpointUrl,
+                                         const juce::String& sessionToken,
+                                         AccountSession& outSession,
+                                         juce::String& outError)
+{
+    const auto root = deriveBaseUrl (endpointUrl);
+    if (root.isEmpty() || sessionToken.trim().isEmpty())
+    {
+        outError = "Please sign in to your DJ 101 account.";
+        return false;
+    }
+
+    int statusCode = 0;
+    auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                    .withExtraHeaders ("Accept: application/json\r\nAuthorization: Bearer " + sessionToken.trim())
+                    .withConnectionTimeoutMs (15000)
+                    .withStatusCode (&statusCode);
+
+    auto stream = juce::URL (root + "/auth/me").createInputStream (opts);
+    if (stream == nullptr)
+    {
+        outError = "Could not reach DJ 101 Voice Service.";
+        return false;
+    }
+
+    juce::MemoryBlock body;
+    stream->readIntoMemoryBlock (body);
+    if (statusCode < 200 || statusCode >= 300)
+    {
+        outError = extractErrorDetail (body.toString(), statusCode);
+        return false;
+    }
+
+    outSession.token = sessionToken.trim();
+    if (! parseAccountJson (body.toString(), outSession))
+    {
+        outError = "Invalid account response.";
+        return false;
+    }
+
+    return true;
+}
+
+void CustomHttpClient::logoutAccount (const juce::String& endpointUrl,
+                                      const juce::String& sessionToken)
+{
+    const auto root = deriveBaseUrl (endpointUrl);
+    if (root.isEmpty() || sessionToken.trim().isEmpty())
+        return;
+
+    int statusCode = 0;
+    auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                    .withHttpRequestCmd ("POST")
+                    .withExtraHeaders ("Accept: application/json\r\nAuthorization: Bearer " + sessionToken.trim())
+                    .withConnectionTimeoutMs (8000)
+                    .withStatusCode (&statusCode);
+
+    auto stream = juce::URL (root + "/auth/logout").withPOSTData ("{}").createInputStream (opts);
+    juce::ignoreUnused (stream);
+}
+
 VoiceListResult CustomHttpClient::fetchVoices (const juce::String& apiKey, const juce::String& baseUrl)
 {
     VoiceListResult result;
     const auto root = deriveBaseUrl (baseUrl);
     if (root.isEmpty())
     {
-        result.errorMessage = "Enter your Modal or Custom Endpoint URL first.";
+        result.errorMessage = "101 Model service is not configured in this build.";
         return result;
     }
 
@@ -40,7 +242,7 @@ VoiceListResult CustomHttpClient::fetchVoices (const juce::String& apiKey, const
     auto stream = juce::URL (voicesUrl).createInputStream (opts);
     if (stream == nullptr)
     {
-        result.errorMessage = "Could not connect to " + voicesUrl;
+        result.errorMessage = "Could not connect to DJ 101 Voice Service.";
         return result;
     }
 
@@ -50,14 +252,12 @@ VoiceListResult CustomHttpClient::fetchVoices (const juce::String& apiKey, const
 
     if (statusCode == 401 || statusCode == 403)
     {
-        result.errorMessage = "Server rejected the API token (HTTP " + juce::String (statusCode) + ").";
+        result.errorMessage = extractErrorDetail (body.toString(), statusCode);
         return result;
     }
     if (statusCode < 200 || statusCode >= 300)
     {
-        // Graceful fallback for simple custom endpoints that only expose /convert
-        result.voices.push_back ({ "default", "Default Custom Voice", "Custom", true });
-        result.success = true;
+        result.errorMessage = extractErrorDetail (body.toString(), statusCode);
         return result;
     }
 
@@ -77,8 +277,9 @@ VoiceListResult CustomHttpClient::fetchVoices (const juce::String& apiKey, const
                 info.name = obj->getProperty ("name").toString();
                 if (info.name.isEmpty()) info.name = obj->getProperty ("title").toString();
                 if (info.name.isEmpty()) info.name = info.id;
-                info.category = "101 Model";
-                info.isCustomClone = true;
+                const auto scope = obj->getProperty ("scope").toString().toLowerCase();
+                info.category = (scope == "shared") ? "DJ 101 Library" : "My Voice";
+                info.isCustomClone = (scope != "shared");
                 if (info.id.isNotEmpty())
                     result.voices.push_back (std::move (info));
             }
@@ -107,7 +308,12 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
     const auto root = deriveBaseUrl (request.baseUrl);
     if (root.isEmpty())
     {
-        result.errorMessage = "101 Model endpoint URL is empty.";
+        result.errorMessage = "101 Model service is not configured in this build.";
+        return result;
+    }
+    if (request.apiKey.trim().isEmpty())
+    {
+        result.errorMessage = "Please sign in to your DJ 101 account before cloning.";
         return result;
     }
     if (request.inputAudio == nullptr || request.inputAudio->getNumSamples() <= 0)
@@ -121,7 +327,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
                               : (root + "/convert");
 
     if (request.onProgress)
-        request.onProgress ("Encoding WAV for 101 Model...");
+        request.onProgress ("Encoding vocal take for 101 Model...");
 
     juce::MemoryBlock wavBytes;
     juce::String encodeErr;
@@ -142,8 +348,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
         request.onProgress ("Running 101 Model voice conversion...");
 
     juce::String headers = form.getContentTypeHeader() + "\r\nAccept: audio/wav, audio/mpeg, application/json";
-    if (request.apiKey.trim().isNotEmpty())
-        headers += "\r\nAuthorization: Bearer " + request.apiKey.trim();
+    headers += "\r\nAuthorization: Bearer " + request.apiKey.trim();
 
     int statusCode = 0;
     juce::StringPairArray respHeaders;
@@ -158,7 +363,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
     auto stream = juce::URL (endpoint).withPOSTData (form.finalize()).createInputStream (opts);
     if (stream == nullptr)
     {
-        result.errorMessage = "Could not connect to 101 Model endpoint: " + endpoint;
+        result.errorMessage = "Could not connect to DJ 101 Voice Service.";
         return result;
     }
 
@@ -168,7 +373,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
 
     if (statusCode < 200 || statusCode >= 300)
     {
-        result.errorMessage = "101 Model conversion failed (HTTP " + juce::String (statusCode) + "): " + respData.toString().substring (0, 220);
+        result.errorMessage = extractErrorDetail (respData.toString(), statusCode);
         return result;
     }
 
@@ -192,7 +397,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
                         .withStatusCode (&dlStatus));
                 if (dlStream == nullptr || dlStatus < 200 || dlStatus >= 300)
                 {
-                    result.errorMessage = "Failed to download converted audio from " + dlUrl;
+                    result.errorMessage = "Failed to download converted vocal audio.";
                     return result;
                 }
                 respData.reset();
@@ -204,7 +409,7 @@ ConversionResult CustomHttpClient::convertVoice (const ConversionRequest& reques
     juce::String decodeErr;
     if (! AudioFileIO::decodeAudioFromMemory (respData, result.audio, request.sampleRate, nullptr, &decodeErr))
     {
-        result.errorMessage = "Failed to decode response audio: " + decodeErr;
+        result.errorMessage = "Failed to decode converted audio: " + decodeErr;
         return result;
     }
 
@@ -225,7 +430,12 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
     const auto root = deriveBaseUrl (endpointUrl);
     if (root.isEmpty())
     {
-        result.message = "Enter your 101 Model endpoint URL first.";
+        result.message = "101 Model service is not configured in this build.";
+        return result;
+    }
+    if (apiKey.trim().isEmpty())
+    {
+        result.message = "Please sign in to your DJ 101 account before training a voice.";
         return result;
     }
     if (sourceFiles.isEmpty())
@@ -278,8 +488,7 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
         onProgress ("Uploading " + juce::String (addedCount) + " file(s) to 101 Model...");
 
     juce::String headers = form.getContentTypeHeader() + "\r\nAccept: application/json";
-    if (apiKey.trim().isNotEmpty())
-        headers += "\r\nAuthorization: Bearer " + apiKey.trim();
+    headers += "\r\nAuthorization: Bearer " + apiKey.trim();
 
     int statusCode = 0;
     auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
@@ -292,7 +501,7 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
     auto stream = juce::URL (root + "/voices/upload").withPOSTData (form.finalize()).createInputStream (opts);
     if (stream == nullptr)
     {
-        result.message = "Could not connect to " + root + "/voices/upload";
+        result.message = "Could not connect to DJ 101 Voice Service.";
         return result;
     }
 
@@ -302,7 +511,7 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
 
     if (statusCode < 200 || statusCode >= 300)
     {
-        result.message = "Upload failed (HTTP " + juce::String (statusCode) + "): " + respBody.toString().substring (0, 220);
+        result.message = extractErrorDetail (respBody.toString(), statusCode);
         return result;
     }
 
@@ -310,7 +519,7 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
     auto* obj = parsed.getDynamicObject();
     if (obj == nullptr)
     {
-        result.message = "Invalid JSON response from 101 Model server.";
+        result.message = "Invalid response from DJ 101 Voice Service.";
         return result;
     }
 
@@ -331,16 +540,13 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
     if (status == "training" && result.jobId.isNotEmpty())
     {
         result.trainedOnGpu = true;
-        juce::String pollHeaders = "Accept: application/json";
-        if (apiKey.trim().isNotEmpty())
-            pollHeaders += "\r\nAuthorization: Bearer " + apiKey.trim();
+        const juce::String pollHeaders = "Accept: application/json\r\nAuthorization: Bearer " + apiKey.trim();
 
-        // Poll async GPU training job (up to 45 min, every 4 seconds)
         for (int poll = 0; poll < 675; ++poll)
         {
             if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
             {
-                result.message = "Stopped watching training (job " + result.jobId + " continues on server; click Refresh Voices later).";
+                result.message = "Stopped watching training (continues in cloud; click Refresh Voices later).";
                 return result;
             }
 
@@ -379,7 +585,7 @@ VoiceUploadResult CustomHttpClient::uploadOrTrainVoice (const juce::String& apiK
             juce::Thread::sleep (4000);
         }
 
-        result.message = "Training is still running (job " + result.jobId + "). Click Refresh Voices when ready.";
+        result.message = "Training is still running. Click Refresh Voices when ready.";
         return result;
     }
 

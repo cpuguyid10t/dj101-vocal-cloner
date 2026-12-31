@@ -1,8 +1,13 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "util/AudioFileIO.h"
+#include "DJ101BuildConfig.h"
 
 #include <cmath>
+
+#ifndef DJ101_DEFAULT_SERVER_URL
+ #define DJ101_DEFAULT_SERVER_URL ""
+#endif
 
 VocalClonerAudioProcessor::VocalClonerAudioProcessor()
     : AudioProcessor (BusesProperties()
@@ -11,6 +16,14 @@ VocalClonerAudioProcessor::VocalClonerAudioProcessor()
       apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
     userConfig = vocalcloner::SecureSettings::load();
+    if (userConfig.dj101SessionToken.isNotEmpty())
+    {
+        accountSession.signedIn = true;
+        accountSession.email = userConfig.dj101AccountEmail;
+        accountSession.token = userConfig.dj101SessionToken;
+        if (get101ServiceBaseUrl().isNotEmpty())
+            refreshAccountAsync();
+    }
     startTimer (25);
 }
 
@@ -63,10 +76,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout VocalClonerAudioProcessor::c
         juce::ParameterID { ParamIDs::pitchRetuneMs, 1 }, "Retune Speed",
         juce::NormalisableRange<float> (5.0f, 150.0f, 1.0f, 0.6f), 25.0f));
 
-    // Voice Conversion
+    // Voice Conversion (defaults to 101 Model so beta testers land directly on built-in DJ 101 sign-in)
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { ParamIDs::provider, 1 }, "Provider",
-        juce::StringArray { "Kits AI (Singing)", "ElevenLabs", "101 Model" }, 0));
+        juce::StringArray { "Kits AI (Singing)", "ElevenLabs", "101 Model" }, 2));
 
     params.push_back (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { ParamIDs::pitchShift, 1 }, "Pitch Shift", -12, 12, 0));
@@ -124,13 +137,7 @@ bool VocalClonerAudioProcessor::isBusesLayoutSupported (const BusesLayout& layou
 
 vocalcloner::ProviderType VocalClonerAudioProcessor::getCurrentProvider() const
 {
-    const int idx = static_cast<int> (apvts.getRawParameterValue (ParamIDs::provider)->load());
-    switch (idx)
-    {
-        case 0:  return vocalcloner::ProviderType::KitsAi;
-        case 1:  return vocalcloner::ProviderType::ElevenLabs;
-        default: return vocalcloner::ProviderType::CustomHttp;
-    }
+    return vocalcloner::ProviderType::CustomHttp;
 }
 
 vocalcloner::PitchCorrectionSettings VocalClonerAudioProcessor::getCurrentPitchSettings() const
@@ -410,13 +417,26 @@ void VocalClonerAudioProcessor::saveUserConfig()
     vocalcloner::SecureSettings::save (userConfig);
 }
 
+juce::String VocalClonerAudioProcessor::get101ServiceBaseUrl() const
+{
+    if (userConfig.customEndpointUrl.trim().isNotEmpty())
+        return userConfig.customEndpointUrl.trim();
+
+    const auto envUrl = juce::SystemStats::getEnvironmentVariable ("DJ101_SERVER_URL", {}).trim();
+    if (envUrl.isNotEmpty())
+        return envUrl;
+
+    return juce::String (DJ101_DEFAULT_SERVER_URL).trim();
+}
+
 juce::String VocalClonerAudioProcessor::getActiveApiKey() const
 {
     switch (getCurrentProvider())
     {
         case vocalcloner::ProviderType::KitsAi:     return userConfig.kitsApiKey;
         case vocalcloner::ProviderType::ElevenLabs: return userConfig.elevenLabsApiKey;
-        case vocalcloner::ProviderType::CustomHttp: return userConfig.customApiKey;
+        case vocalcloner::ProviderType::CustomHttp:
+            return userConfig.dj101SessionToken.isNotEmpty() ? userConfig.dj101SessionToken : userConfig.customApiKey;
     }
     return {};
 }
@@ -438,7 +458,7 @@ juce::String VocalClonerAudioProcessor::getActiveBaseUrl() const
     {
         case vocalcloner::ProviderType::KitsAi:     return userConfig.kitsBaseUrl;
         case vocalcloner::ProviderType::ElevenLabs: return userConfig.elevenLabsBaseUrl;
-        case vocalcloner::ProviderType::CustomHttp: return userConfig.customEndpointUrl;
+        case vocalcloner::ProviderType::CustomHttp: return get101ServiceBaseUrl();
     }
     return {};
 }
@@ -632,7 +652,7 @@ void VocalClonerAudioProcessor::convertClipAsync (int clipId)
         auto client = createProvider (providerType);
         auto res = client->convertVoice (req);
 
-        juce::MessageManager::callAsync ([this, alive, clipId, tunedResult, pitchSummary, voiceLabel, res = std::move (res)]() mutable
+        juce::MessageManager::callAsync ([this, alive, clipId, providerType, tunedResult, pitchSummary, voiceLabel, res = std::move (res)]() mutable
         {
             if (! alive->load (std::memory_order_acquire))
                 return;
@@ -646,7 +666,9 @@ void VocalClonerAudioProcessor::convertClipAsync (int clipId)
             {
                 auto convertedPtr = std::make_shared<juce::AudioBuffer<float>> (std::move (res.audio));
                 clipEngine.setClipConvertedAudio (clipId, convertedPtr, voiceLabel);
-                setStatus ("Cloned take #" + juce::String (clipId) + " with " + voiceLabel + " - ready in DAW timeline!");
+                setStatus ("Cloned take #" + juce::String (clipId) + " with " + voiceLabel + " - ready in timeline!");
+                if (providerType == vocalcloner::ProviderType::CustomHttp && isAccountSignedIn())
+                    accountSession.conversionsUsed += 1;
             }
             else
             {
@@ -668,8 +690,8 @@ void VocalClonerAudioProcessor::uploadOrTrainCustomVoiceAsync (const juce::Strin
         return;
 
     cancelFlag.store (false, std::memory_order_release);
-    const auto apiKey = userConfig.customApiKey;
-    const auto endpointUrl = userConfig.customEndpointUrl;
+    const auto apiKey = userConfig.dj101SessionToken.isNotEmpty() ? userConfig.dj101SessionToken : userConfig.customApiKey;
+    const auto endpointUrl = get101ServiceBaseUrl();
     auto alive = aliveFlag;
 
     setStatus ("Uploading " + juce::String (files.size()) + " file(s) to 101 Model...");
@@ -705,6 +727,8 @@ void VocalClonerAudioProcessor::uploadOrTrainCustomVoiceAsync (const juce::Strin
                     selectedVoiceId = res.voiceId;
                     selectedVoiceName = res.voiceName.isNotEmpty() ? res.voiceName : res.voiceId;
                 }
+                if (res.trainedOnGpu && isAccountSignedIn())
+                    accountSession.trainsUsed += 1;
                 setStatus (res.message.isNotEmpty() ? res.message : "Voice upload complete!");
                 notifyUI();
                 if (startTraining)
@@ -714,6 +738,149 @@ void VocalClonerAudioProcessor::uploadOrTrainCustomVoiceAsync (const juce::Strin
             {
                 setStatus (res.message, true);
                 notifyUI();
+            }
+        });
+    });
+}
+
+void VocalClonerAudioProcessor::loginAccountAsync (const juce::String& email, const juce::String& password)
+{
+    if (workerBusy.exchange (true, std::memory_order_acq_rel))
+        return;
+
+    const auto baseUrl = get101ServiceBaseUrl();
+    auto alive = aliveFlag;
+    setStatus ("Signing in to DJ 101 account...");
+    notifyUI();
+
+    workerPool.addJob ([this, alive, baseUrl, email, password]()
+    {
+        vocalcloner::AccountSession session;
+        juce::String err;
+        const bool ok = vocalcloner::CustomHttpClient::loginAccount (baseUrl, email, password, session, err);
+
+        juce::MessageManager::callAsync ([this, alive, ok, session, err]()
+        {
+            if (! alive->load (std::memory_order_acquire))
+                return;
+
+            workerBusy.store (false, std::memory_order_release);
+            if (ok)
+            {
+                accountSession = session;
+                userConfig.dj101AccountEmail = session.email;
+                userConfig.dj101SessionToken = session.token;
+                saveUserConfig();
+                setStatus ("Signed in as " + session.email + ".");
+                notifyUI();
+                refreshVoicesAsync();
+            }
+            else
+            {
+                setStatus (err, true);
+                notifyUI();
+            }
+        });
+    });
+}
+
+void VocalClonerAudioProcessor::registerAccountAsync (const juce::String& email,
+                                                      const juce::String& password,
+                                                      const juce::String& inviteCode)
+{
+    if (workerBusy.exchange (true, std::memory_order_acq_rel))
+        return;
+
+    const auto baseUrl = get101ServiceBaseUrl();
+    auto alive = aliveFlag;
+    setStatus ("Creating DJ 101 beta account...");
+    notifyUI();
+
+    workerPool.addJob ([this, alive, baseUrl, email, password, inviteCode]()
+    {
+        vocalcloner::AccountSession session;
+        juce::String err;
+        const bool ok = vocalcloner::CustomHttpClient::registerAccount (baseUrl, email, password, inviteCode, session, err);
+
+        juce::MessageManager::callAsync ([this, alive, ok, session, err]()
+        {
+            if (! alive->load (std::memory_order_acquire))
+                return;
+
+            workerBusy.store (false, std::memory_order_release);
+            if (ok)
+            {
+                accountSession = session;
+                userConfig.dj101AccountEmail = session.email;
+                userConfig.dj101SessionToken = session.token;
+                saveUserConfig();
+                setStatus ("Welcome " + session.email + "! Beta account created and signed in.");
+                notifyUI();
+                refreshVoicesAsync();
+            }
+            else
+            {
+                setStatus (err, true);
+                notifyUI();
+            }
+        });
+    });
+}
+
+void VocalClonerAudioProcessor::logoutAccountAsync()
+{
+    const auto baseUrl = get101ServiceBaseUrl();
+    const auto tok = userConfig.dj101SessionToken;
+
+    accountSession = {};
+    userConfig.dj101AccountEmail.clear();
+    userConfig.dj101SessionToken.clear();
+    saveUserConfig();
+
+    if (getCurrentProvider() == vocalcloner::ProviderType::CustomHttp)
+    {
+        availableVoices.clear();
+        selectedVoiceId.clear();
+        selectedVoiceName.clear();
+    }
+
+    setStatus ("Signed out of DJ 101 account.");
+    notifyUI();
+
+    if (baseUrl.isNotEmpty() && tok.isNotEmpty())
+    {
+        workerPool.addJob ([baseUrl, tok]()
+        {
+            vocalcloner::CustomHttpClient::logoutAccount (baseUrl, tok);
+        });
+    }
+}
+
+void VocalClonerAudioProcessor::refreshAccountAsync()
+{
+    const auto baseUrl = get101ServiceBaseUrl();
+    const auto tok = userConfig.dj101SessionToken;
+    if (baseUrl.isEmpty() || tok.isEmpty())
+        return;
+
+    auto alive = aliveFlag;
+    workerPool.addJob ([this, alive, baseUrl, tok]()
+    {
+        vocalcloner::AccountSession session;
+        juce::String err;
+        const bool ok = vocalcloner::CustomHttpClient::fetchAccountInfo (baseUrl, tok, session, err);
+
+        juce::MessageManager::callAsync ([this, alive, ok, session]()
+        {
+            if (! alive->load (std::memory_order_acquire))
+                return;
+
+            if (ok)
+            {
+                accountSession = session;
+                notifyUI();
+                if (getCurrentProvider() == vocalcloner::ProviderType::CustomHttp && availableVoices.empty())
+                    refreshVoicesAsync();
             }
         });
     });

@@ -226,14 +226,18 @@ void testAudioFileIoAndSettings()
     cfg.kitsApiKey = "kits_test_key_123";
     cfg.elevenLabsApiKey = "el_test_key_456";
     cfg.customEndpointUrl = "http://127.0.0.1:9000/convert";
+    cfg.dj101AccountEmail = "tester@studio.com";
+    cfg.dj101SessionToken = "dj101_s_sample_token";
     check (SecureSettings::save (cfg, tmpCfg), "SecureSettings saves local JSON config");
 
     const auto loaded = SecureSettings::load (tmpCfg);
     tmpCfg.deleteFile();
     check (loaded.kitsApiKey == cfg.kitsApiKey
            && loaded.elevenLabsApiKey == cfg.elevenLabsApiKey
-           && loaded.customEndpointUrl == cfg.customEndpointUrl,
-           "SecureSettings reloads saved keys accurately");
+           && loaded.customEndpointUrl == cfg.customEndpointUrl
+           && loaded.dj101AccountEmail == cfg.dj101AccountEmail
+           && loaded.dj101SessionToken == cfg.dj101SessionToken,
+           "SecureSettings reloads saved keys and DJ 101 account session accurately");
 }
 
 void testApiParsingAndMultipart()
@@ -279,7 +283,30 @@ void testApiParsingAndMultipart()
 
     check (CustomHttpClient::deriveBaseUrl ("https://myuser--dj101.modal.run/convert/") == "https://myuser--dj101.modal.run"
            && CustomHttpClient::deriveBaseUrl ("https://myuser--dj101.modal.run/") == "https://myuser--dj101.modal.run",
-           "CustomHttpClient::deriveBaseUrl normalizes Modal endpoint URLs");
+           "CustomHttpClient::deriveBaseUrl normalizes backend endpoint URLs");
+
+    const juce::String authJson = R"({
+        "token": "dj101_s_abc123",
+        "user": {
+            "email": "mike@studio.com",
+            "role": "user",
+            "trains_used": 1,
+            "max_trains": 2,
+            "conversions_used": 7,
+            "max_conversions": 50
+        }
+    })";
+    AccountSession sess;
+    check (CustomHttpClient::parseAccountJson (authJson, sess)
+           && sess.signedIn && sess.email == "mike@studio.com"
+           && sess.token == "dj101_s_abc123"
+           && sess.trainsUsed == 1 && sess.maxTrains == 2
+           && sess.conversionsUsed == 7 && sess.maxConversions == 50,
+           "CustomHttpClient::parseAccountJson parses token, email, and beta usage quotas");
+
+    check (CustomHttpClient::extractErrorDetail (R"({"detail":"Invalid or expired invite code."})", 403)
+           == "Invalid or expired invite code.",
+           "CustomHttpClient::extractErrorDetail surfaces clean server error details");
 }
 
 void testTrackDeckAndMixdown()

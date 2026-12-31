@@ -5,6 +5,18 @@
 namespace vocalcloner
 {
 
+struct AccountSession
+{
+    bool signedIn = false;
+    juce::String email;
+    juce::String token;
+    juce::String role;
+    int trainsUsed = 0;
+    int maxTrains = 0;
+    int conversionsUsed = 0;
+    int maxConversions = 0;
+};
+
 struct VoiceUploadResult
 {
     bool success = false;
@@ -17,11 +29,9 @@ struct VoiceUploadResult
 };
 
 /**
- * HTTP voice-conversion client for Modal RVC v2 (modal_server/app.py) and custom endpoints.
- * - GET  <base>/voices         : Lists installed & trained voices.
- * - POST <base>/convert        : Converts multipart WAV -> WAV.
- * - POST <base>/voices/upload  : Installs a .pth/.zip model or triggers async GPU training from a dry vocal WAV.
- * - GET  <base>/train/{job_id} : Polls async RVC v2 GPU training status.
+ * Built-in HTTP client for DJ 101 VocalCloner's 101 Model cloud voice service.
+ * Handles in-app account sign-in/registration, private voice listing, vocal conversion,
+ * and multi-stem voice training without exposing backend details to users.
  */
 class CustomHttpClient final : public IVoiceProvider
 {
@@ -29,6 +39,29 @@ public:
     juce::String getDisplayName() const override { return "101 Model"; }
 
     static juce::String deriveBaseUrl (const juce::String& endpointUrl);
+    static juce::String extractErrorDetail (const juce::String& responseBody, int httpStatus);
+    static bool parseAccountJson (const juce::String& jsonText, AccountSession& outSession);
+
+    static bool registerAccount (const juce::String& endpointUrl,
+                                 const juce::String& email,
+                                 const juce::String& password,
+                                 const juce::String& inviteCode,
+                                 AccountSession& outSession,
+                                 juce::String& outError);
+
+    static bool loginAccount (const juce::String& endpointUrl,
+                              const juce::String& email,
+                              const juce::String& password,
+                              AccountSession& outSession,
+                              juce::String& outError);
+
+    static bool fetchAccountInfo (const juce::String& endpointUrl,
+                                  const juce::String& sessionToken,
+                                  AccountSession& outSession,
+                                  juce::String& outError);
+
+    static void logoutAccount (const juce::String& endpointUrl,
+                               const juce::String& sessionToken);
 
     VoiceListResult fetchVoices (const juce::String& apiKey,
                                  const juce::String& baseUrl) override;

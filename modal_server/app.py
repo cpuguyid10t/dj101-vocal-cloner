@@ -1,13 +1,14 @@
-"""DJ 101 VocalCloner — Modal Serverless RVC v2 Backend (Applio 3.8.1).
+"""DJ 101 VocalCloner — Serverless GPU Backend for 101 Model (RVC v2 / Applio 3.8.1).
 
 Deploy in one command:
     modal deploy modal_server/app.py
 
 Features:
-- CPU FastAPI gateway (cheap, instant /voices listing & uploads without waking GPUs)
+- Multi-user Email + Password accounts with Invite Codes & per-user quotas (stored on Volume)
+- Per-user private voices + shared DJ 101 house voices
+- CPU FastAPI gateway (cheap, instant auth & /voices without waking GPUs)
 - L4 GPU RVC v2 inference (RMVPE pitch extraction + ContentVec + FAISS index)
 - A10 GPU async RVC v2 voice training (preprocess -> extract -> train -> index -> export)
-- Persistent Modal Volume for trained singer models and datasets
 """
 
 from __future__ import annotations
@@ -31,8 +32,8 @@ APPLIO_DIR = "/opt/applio"
 app = modal.App(APP_NAME)
 models_vol = modal.Volume.from_name("dj101-rvc-voices", create_if_missing=True)
 
-# Optional auth secret: create with
-#   modal secret create dj101-auth DJ101_API_TOKEN="your-secret-token"
+# Master admin token secret (used by admin.py to create invite codes & manage beta testers):
+#   modal secret create dj101-auth DJ101_API_TOKEN="your-admin-secret-token"
 auth_secret = modal.Secret.from_name("dj101-auth")
 
 # Lightweight CPU image for the FastAPI gateway
@@ -94,6 +95,7 @@ class RvcInference:
         self,
         audio_bytes: bytes,
         voice_id: str,
+        voice_rel_dir: str = "",
         pitch_shift: int = 0,
         index_rate: float = 0.5,
         protect: float = 0.35,
@@ -101,12 +103,12 @@ class RvcInference:
         remove_noise: bool = False,
     ) -> bytes:
         models_vol.reload()
-        voice_dir = Path(VOLUME_PATH) / "voices" / voice_id
+        voice_dir = (Path(VOLUME_PATH) / voice_rel_dir) if voice_rel_dir else (Path(VOLUME_PATH) / "voices" / voice_id)
         pth_path = voice_dir / "model.pth"
         index_path = voice_dir / "model.index"
 
         if not pth_path.exists():
-            raise FileNotFoundError(f"Missing RVC model weights for '{voice_id}'.")
+            raise FileNotFoundError(f"Missing voice model weights for '{voice_id}'.")
 
         with tempfile.TemporaryDirectory(prefix="dj101_infer_") as tmp:
             in_wav = Path(tmp) / "input.wav"
@@ -133,7 +135,7 @@ class RvcInference:
             )
 
             if not out_wav.exists():
-                raise RuntimeError("Applio RVC inference did not produce an output WAV file.")
+                raise RuntimeError("101 Model inference did not produce an output WAV file.")
             return out_wav.read_bytes()
 
 
@@ -147,6 +149,10 @@ def train_rvc_voice_job(
     job_id: str,
     voice_id: str,
     display_name: str,
+    model_slug: str = "",
+    voice_rel_dir: str = "",
+    dataset_rel_dir: str = "",
+    owner_id: str = "admin",
     epochs: int = 200,
     sample_rate: int = 40000,
 ) -> None:
@@ -156,7 +162,10 @@ def train_rvc_voice_job(
     import core  # noqa: PLC0415
 
     models_vol.reload()
-    dataset_path = Path(VOLUME_PATH) / "datasets" / voice_id
+    dataset_path = (Path(VOLUME_PATH) / dataset_rel_dir) if dataset_rel_dir else (Path(VOLUME_PATH) / "datasets" / voice_id)
+    voice_dir = (Path(VOLUME_PATH) / voice_rel_dir) if voice_rel_dir else (Path(VOLUME_PATH) / "voices" / voice_id)
+    applio_model_name = model_slug or voice_id
+
     if not dataset_path.exists():
         _update_job(job_id, status="failed", stage="Dataset missing", error="Uploaded dataset directory not found.")
         return
@@ -166,7 +175,7 @@ def train_rvc_voice_job(
     try:
         _update_job(job_id, status="running", stage="1/4 Preprocessing dry vocal dataset...")
         res_pre = core.run_preprocess_script(
-            model_name=voice_id,
+            model_name=applio_model_name,
             dataset_path=str(dataset_path),
             sample_rate=int(sample_rate),
             cpu_cores=cpu_cores,
@@ -179,9 +188,9 @@ def train_rvc_voice_job(
         if "failed" in str(res_pre).lower():
             raise RuntimeError(str(res_pre))
 
-        _update_job(job_id, status="running", stage="2/4 Extracting RMVPE pitch & ContentVec features...")
+        _update_job(job_id, status="running", stage="2/4 Extracting RMVPE pitch & vocal features...")
         res_ext = core.run_extract_script(
-            model_name=voice_id,
+            model_name=applio_model_name,
             f0_method="rmvpe",
             cpu_cores=cpu_cores,
             gpu=0,
@@ -192,10 +201,10 @@ def train_rvc_voice_job(
         if "failed" in str(res_ext).lower():
             raise RuntimeError(str(res_ext))
 
-        _update_job(job_id, status="running", stage=f"3/4 Training RVC v2 HiFi-GAN ({epochs} epochs)...")
+        _update_job(job_id, status="running", stage=f"3/4 Training 101 Model ({epochs} epochs)...")
         save_every = max(20, min(50, int(epochs) // 4))
         core.run_train_script(
-            model_name=voice_id,
+            model_name=applio_model_name,
             save_every_epoch=save_every,
             save_only_latest=True,
             save_every_weights=True,
@@ -211,11 +220,10 @@ def train_rvc_voice_job(
             architecture="RVC",
         )
 
-        _update_job(job_id, status="running", stage="4/4 Building FAISS retrieval index & exporting model...")
-        core.run_index_script(voice_id, "Auto")
+        _update_job(job_id, status="running", stage="4/4 Building voice retrieval index & finalizing...")
+        core.run_index_script(applio_model_name, "Auto")
 
-        # Locate exported inference .pth and .index generated by Applio under logs/<voice_id>
-        log_dir = Path(APPLIO_DIR) / "logs" / voice_id
+        log_dir = Path(APPLIO_DIR) / "logs" / applio_model_name
         pth_candidates = sorted(
             [
                 p
@@ -226,11 +234,10 @@ def train_rvc_voice_job(
             reverse=True,
         )
         if not pth_candidates:
-            raise RuntimeError(f"Training completed but no exported inference .pth was found in {log_dir}.")
+            raise RuntimeError(f"Training completed but no exported voice model was found in {log_dir}.")
 
         index_candidates = sorted(glob.glob(str(log_dir / "*.index")), key=os.path.getmtime, reverse=True)
 
-        voice_dir = Path(VOLUME_PATH) / "voices" / voice_id
         voice_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(pth_candidates[0], voice_dir / "model.pth")
 
@@ -242,11 +249,12 @@ def train_rvc_voice_job(
         meta = {
             "id": voice_id,
             "name": display_name,
+            "owner_id": owner_id,
             "has_index": has_index,
             "epochs": int(epochs),
             "sample_rate": int(sample_rate),
             "created_at": int(time.time()),
-            "source": "modal_trained_rvc_v2",
+            "source": "dj101_trained_v2",
         }
         (voice_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         models_vol.commit()

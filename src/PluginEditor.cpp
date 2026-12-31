@@ -766,11 +766,7 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
 
     quickTrainVoiceButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kInTuneGreen.darker (0.45f));
     quickTrainVoiceButton.setTooltip ("Select 1 or many dry vocal training tracks (10-15 min) and train a 101 Model voice");
-    quickTrainVoiceButton.onClick = [this]()
-    {
-        providerBox.setSelectedId (3, juce::sendNotificationSync);
-        launchUploadOrTrainDialog();
-    };
+    quickTrainVoiceButton.onClick = [this]() { launchUploadOrTrainDialog(); };
     addChildComponent (quickTrainVoiceButton);
 
     exportMixButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
@@ -862,9 +858,18 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     convertButton.onClick = [this]()
     {
         if (audioProcessor.isBusy())
+        {
             audioProcessor.cancelActiveJob();
-        else
-            audioProcessor.convertClipAsync (audioProcessor.getSelectedClipId());
+            return;
+        }
+        if (audioProcessor.getCurrentProvider() == vocalcloner::ProviderType::CustomHttp
+            && ! audioProcessor.isAccountSignedIn()
+            && audioProcessor.getActiveApiKey().isEmpty())
+        {
+            launchAccountAuthDialog();
+            return;
+        }
+        audioProcessor.convertClipAsync (audioProcessor.getSelectedClipId());
     };
     addAndMakeVisible (convertButton);
 
@@ -953,7 +958,7 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     pitchSummaryLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kSilverMuted);
     addAndMakeVisible (pitchSummaryLabel);
 
-    // Right Column Card 2: Cloud Voice Provider
+    // Right Column Card 2: 101 Model Voice Engine
     auto setupFieldLabel = [this] (juce::Label& lbl, const juce::String& txt)
     {
         lbl.setText (txt, juce::dontSendNotification);
@@ -962,50 +967,45 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
         addAndMakeVisible (lbl);
     };
 
-    setupFieldLabel (providerLabel, "Provider");
-    setupFieldLabel (apiKeyLabel, "API Key (stored locally)");
+    setupFieldLabel (accountLabel, "Account");
     setupFieldLabel (voiceModelLabel, "Voice Model");
     setupFieldLabel (manualVoiceIdLabel, "Voice ID");
-    setupFieldLabel (customUrlLabel, "101 Model URL");
 
-    providerBox.addItem ("Kits AI (Singing)", 1);
-    providerBox.addItem ("ElevenLabs", 2);
-    providerBox.addItem ("101 Model", 3);
-    providerBox.onChange = [this]() { updateProviderFields(); };
-    addAndMakeVisible (providerBox);
+    accountStatusLabel.setText ("Not signed in (invite code required)", juce::dontSendNotification);
+    accountStatusLabel.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+    accountStatusLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kChromeWhite);
+    addAndMakeVisible (accountStatusLabel);
 
-    apiKeyEditor.setPasswordCharacter (0x2022);
-    apiKeyEditor.setTextToShowWhenEmpty ("Paste API key / 101 Model token...", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
-    apiKeyEditor.onFocusLost = [this]() { audioProcessor.setActiveApiKey (apiKeyEditor.getText()); };
-    apiKeyEditor.onReturnKey = [this]() { audioProcessor.setActiveApiKey (apiKeyEditor.getText()); };
-    addAndMakeVisible (apiKeyEditor);
-
-    showKeyToggle.onClick = [this]()
+    accountActionButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kRoyalBlue);
+    accountActionButton.setTooltip ("Sign in or create a DJ 101 beta account with your invite code");
+    accountActionButton.onClick = [this]()
     {
-        apiKeyEditor.setPasswordCharacter (showKeyToggle.getToggleState() ? 0 : 0x2022);
-        apiKeyEditor.repaint();
+        if (audioProcessor.isAccountSignedIn())
+            audioProcessor.logoutAccountAsync();
+        else
+            launchAccountAuthDialog();
     };
-    addAndMakeVisible (showKeyToggle);
+    addAndMakeVisible (accountActionButton);
 
     refreshVoicesButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kRoyalBlue.darker (0.2f));
     refreshVoicesButton.onClick = [this]()
     {
-        audioProcessor.setActiveApiKey (apiKeyEditor.getText());
-        if (audioProcessor.getCurrentProvider() == vocalcloner::ProviderType::CustomHttp)
+        if (! audioProcessor.isAccountSignedIn() && audioProcessor.getActiveApiKey().isEmpty())
         {
-            audioProcessor.getUserConfig().customEndpointUrl = customUrlEditor.getText().trim();
-            audioProcessor.saveUserConfig();
+            launchAccountAuthDialog();
+            return;
         }
+        audioProcessor.refreshAccountAsync();
         audioProcessor.refreshVoicesAsync();
     };
     addAndMakeVisible (refreshVoicesButton);
 
     uploadVoiceButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kInTuneGreen.darker (0.45f));
-    uploadVoiceButton.setTooltip ("Select 1 or many dry vocal stems (.wav/.mp3/.flac) to train a 101 Model voice, or a .pth + .index / .zip model");
+    uploadVoiceButton.setTooltip ("Select 1 or many dry vocal stems (.wav/.mp3/.flac) to train a 101 Model voice");
     uploadVoiceButton.onClick = [this]() { launchUploadOrTrainDialog(); };
     addAndMakeVisible (uploadVoiceButton);
 
-    voiceModelBox.setTextWhenNothingSelected ("Click Refresh Voices or enter Voice ID...");
+    voiceModelBox.setTextWhenNothingSelected ("Click Refresh Voices or train a 101 Model...");
     voiceModelBox.onChange = [this]()
     {
         if (updatingVoiceCombo)
@@ -1021,26 +1021,15 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     };
     addAndMakeVisible (voiceModelBox);
 
-    manualVoiceIdEditor.setTextToShowWhenEmpty ("e.g. 1014961 or voice_id", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
+    manualVoiceIdEditor.setTextToShowWhenEmpty ("e.g. voice_id or select above", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
     manualVoiceIdEditor.onFocusLost = [this]() { audioProcessor.setSelectedVoice (manualVoiceIdEditor.getText(), manualVoiceIdEditor.getText()); };
     manualVoiceIdEditor.onReturnKey = [this]() { audioProcessor.setSelectedVoice (manualVoiceIdEditor.getText(), manualVoiceIdEditor.getText()); };
     addAndMakeVisible (manualVoiceIdEditor);
 
-    customUrlEditor.setText (audioProcessor.getUserConfig().customEndpointUrl, juce::dontSendNotification);
-    customUrlEditor.setTextToShowWhenEmpty ("https://your-app.modal.run/convert", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
-    customUrlEditor.onFocusLost = [this]()
-    {
-        audioProcessor.getUserConfig().customEndpointUrl = customUrlEditor.getText().trim();
-        audioProcessor.saveUserConfig();
-    };
-    addAndMakeVisible (customUrlEditor);
-
     configureRotaryKnob (pitchShiftSlider, pitchShiftLabel, "PITCH SHIFT", " st");
     configureRotaryKnob (convStrengthSlider, convStrengthLabel, "STRENGTH", "");
-    configureRotaryKnob (modelMixSlider, modelMixLabel, "MODEL MIX", "");
 
     addAndMakeVisible (removeNoiseToggle);
-    addAndMakeVisible (expressiveToggle);
 
     // Footer status
     statusLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
@@ -1061,16 +1050,12 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     pitchStrengthAttach = std::make_unique<SliderAttach> (audioProcessor.apvts, P::pitchStrength, pitchStrengthSlider);
     pitchRetuneAttach   = std::make_unique<SliderAttach> (audioProcessor.apvts, P::pitchRetuneMs, pitchRetuneSlider);
 
-    providerAttach     = std::make_unique<ComboAttach>  (audioProcessor.apvts, P::provider, providerBox);
     pitchShiftAttach   = std::make_unique<SliderAttach> (audioProcessor.apvts, P::pitchShift, pitchShiftSlider);
     convStrengthAttach = std::make_unique<SliderAttach> (audioProcessor.apvts, P::conversionStrength, convStrengthSlider);
-    modelMixAttach     = std::make_unique<SliderAttach> (audioProcessor.apvts, P::modelVolumeMix, modelMixSlider);
     removeNoiseAttach  = std::make_unique<ButtonAttach> (audioProcessor.apvts, P::removeNoise, removeNoiseToggle);
-    expressiveAttach   = std::make_unique<ButtonAttach> (audioProcessor.apvts, P::expressiveSinging, expressiveToggle);
 
     audioProcessor.onStateChanged = [this]() { syncFromProcessor(); };
 
-    updateProviderFields();
     syncFromProcessor();
 
     setWantsKeyboardFocus (true);
@@ -1089,11 +1074,45 @@ VocalClonerAudioProcessorEditor::~VocalClonerAudioProcessorEditor()
     setLookAndFeel (nullptr);
 }
 
+void VocalClonerAudioProcessorEditor::launchAccountAuthDialog()
+{
+    auto* aw = new juce::AlertWindow (
+        "DJ 101 Account",
+        "Sign in with your DJ 101 account, or enter your beta Invite Code and click 'Create Account'.",
+        juce::MessageBoxIconType::NoIcon);
+    aw->addTextEditor ("email", audioProcessor.getUserConfig().dj101AccountEmail, "Email:");
+    aw->addTextEditor ("password", "", "Password (min 8 chars):", true);
+    aw->addTextEditor ("invite", "", "Invite Code (new accounts only):");
+    aw->addButton ("Sign In", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("Create Account", 2);
+    aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    aw->enterModalState (true, juce::ModalCallbackFunction::create ([this, aw] (int r)
+    {
+        std::unique_ptr<juce::AlertWindow> owned (aw);
+        if (r == 1)
+        {
+            const auto email = owned->getTextEditorContents ("email").trim();
+            const auto pass = owned->getTextEditorContents ("password");
+            audioProcessor.loginAccountAsync (email, pass);
+        }
+        else if (r == 2)
+        {
+            const auto email = owned->getTextEditorContents ("email").trim();
+            const auto pass = owned->getTextEditorContents ("password");
+            const auto invite = owned->getTextEditorContents ("invite").trim();
+            audioProcessor.registerAccountAsync (email, pass, invite);
+        }
+    }));
+}
+
 void VocalClonerAudioProcessorEditor::launchUploadOrTrainDialog()
 {
-    audioProcessor.setActiveApiKey (apiKeyEditor.getText());
-    audioProcessor.getUserConfig().customEndpointUrl = customUrlEditor.getText().trim();
-    audioProcessor.saveUserConfig();
+    if (! audioProcessor.isAccountSignedIn() && audioProcessor.getActiveApiKey().isEmpty())
+    {
+        launchAccountAuthDialog();
+        return;
+    }
 
     fileChooser = std::make_unique<juce::FileChooser> (
         "Select Vocal Stems (select multiple for 10-15 min) or 101 Model (.pth / .index / .zip)",
@@ -1218,26 +1237,31 @@ void VocalClonerAudioProcessorEditor::configureRotaryKnob (juce::Slider& slider,
     addAndMakeVisible (label);
 }
 
-void VocalClonerAudioProcessorEditor::updateProviderFields()
-{
-    const auto provider = audioProcessor.getCurrentProvider();
-    apiKeyEditor.setText (audioProcessor.getActiveApiKey(), juce::dontSendNotification);
-
-    const bool isCustom = (provider == vocalcloner::ProviderType::CustomHttp);
-    const bool isEleven = (provider == vocalcloner::ProviderType::ElevenLabs);
-
-    customUrlLabel.setVisible (isCustom);
-    customUrlEditor.setVisible (isCustom);
-    uploadVoiceButton.setVisible (isCustom);
-    expressiveToggle.setVisible (isEleven);
-    modelMixSlider.setEnabled (provider == vocalcloner::ProviderType::KitsAi);
-    modelMixLabel.setEnabled (provider == vocalcloner::ProviderType::KitsAi);
-
-    resized();
-}
-
 void VocalClonerAudioProcessorEditor::syncFromProcessor()
 {
+    // Update DJ 101 Account status row
+    if (audioProcessor.isAccountSignedIn())
+    {
+        const auto& sess = audioProcessor.getAccountSession();
+        juce::String summary = sess.email;
+        if (sess.maxTrains > 0 || sess.maxConversions > 0)
+        {
+            summary += "  |  " + juce::String (sess.trainsUsed) + "/" + juce::String (sess.maxTrains) + " trains"
+                       + "  |  " + juce::String (sess.conversionsUsed) + "/" + juce::String (sess.maxConversions) + " clones";
+        }
+        accountStatusLabel.setText (summary, juce::dontSendNotification);
+        accountStatusLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kInTuneGreen);
+        accountActionButton.setButtonText ("Sign Out");
+        accountActionButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    }
+    else
+    {
+        accountStatusLabel.setText ("Not signed in (invite code required)", juce::dontSendNotification);
+        accountStatusLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kSilverMuted);
+        accountActionButton.setButtonText ("Sign In / Join");
+        accountActionButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kRoyalBlue);
+    }
+
     // Update clip list
     auto clips = audioProcessor.getClipEngine().getClipsSnapshot();
     clipListModel->setClips (clips);
@@ -1259,7 +1283,7 @@ void VocalClonerAudioProcessorEditor::syncFromProcessor()
     for (int i = 0; i < static_cast<int> (voices.size()); ++i)
     {
         const auto& v = voices[static_cast<size_t> (i)];
-        const juce::String label = v.isCustomClone ? ("[Clone] " + v.name) : v.name;
+        const juce::String label = v.isCustomClone ? ("[My Voice] " + v.name) : v.name;
         voiceModelBox.addItem (label, i + 1);
         if (v.id == audioProcessor.getSelectedVoiceId())
             selectedVoiceIdx = i;
@@ -1390,7 +1414,7 @@ void VocalClonerAudioProcessorEditor::paint (juce::Graphics& g)
 
     g.setColour (DJ101LookAndFeel::kSilverMuted);
     g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::plain)));
-    g.drawText ("101 Model  /  Kits AI  /  ElevenLabs", 106, 66, 320, 16, juce::Justification::centredLeft);
+    g.drawText ("Powered by 101 Model  |  Standalone Studio & DAW Plugin", 106, 66, 340, 16, juce::Justification::centredLeft);
 
     // Header bottom chrome divider
     g.setColour (DJ101LookAndFeel::kRoyalBlue.withAlpha (0.65f));
@@ -1436,7 +1460,7 @@ void VocalClonerAudioProcessorEditor::paint (juce::Graphics& g)
 
     const int pitchCardH = static_cast<int> (bodyH * 0.41f);
     drawCard ({ rightX, bodyTop, rightW, pitchCardH }, "OPTIONAL PITCH CORRECTION (PRE-UPLOAD & LIVE)", DJ101LookAndFeel::kInTuneGreen);
-    drawCard ({ rightX, bodyTop + pitchCardH + 10, rightW, bodyH - pitchCardH - 10 }, "CLOUD VOICE ENGINE", DJ101LookAndFeel::kRoyalBlue);
+    drawCard ({ rightX, bodyTop + pitchCardH + 10, rightW, bodyH - pitchCardH - 10 }, "101 MODEL VOICE ENGINE", DJ101LookAndFeel::kRoyalBlue);
 
     // Footer bar background
     const juce::Rectangle<float> footerRect (static_cast<float> (margin),
@@ -1577,66 +1601,52 @@ void VocalClonerAudioProcessorEditor::resized()
     pBottom.removeFromTop (6);
     pitchSummaryLabel.setBounds (pBottom);
 
-    // --- Right Card 2: Cloud Voice Engine ---
+    // --- Right Card 2: 101 Model Voice Engine ---
     auto cloudInner = juce::Rectangle<int> (rightX, bodyTop + pitchCardH + 10, rightW, bodyH - pitchCardH - 10).reduced (12, 10);
-    cloudInner.removeFromTop (22);
+    cloudInner.removeFromTop (24);
 
-    auto provRow = cloudInner.removeFromTop (26);
-    providerLabel.setBounds (provRow.removeFromLeft (66));
-    providerBox.setBounds (provRow);
-    cloudInner.removeFromTop (6);
+    // Row 1: Built-in DJ 101 Account (no server URL or API keys shown)
+    auto acctRow = cloudInner.removeFromTop (28);
+    accountLabel.setBounds (acctRow.removeFromLeft (78));
+    accountActionButton.setBounds (acctRow.removeFromRight (106));
+    acctRow.removeFromRight (6);
+    accountStatusLabel.setBounds (acctRow);
+    cloudInner.removeFromTop (8);
 
-    auto keyRow = cloudInner.removeFromTop (26);
-    apiKeyLabel.setBounds (keyRow.removeFromLeft (130));
-    showKeyToggle.setBounds (keyRow.removeFromRight (66));
-    keyRow.removeFromRight (4);
-    apiKeyEditor.setBounds (keyRow);
-    cloudInner.removeFromTop (6);
-
-    if (customUrlEditor.isVisible())
-    {
-        auto urlRow = cloudInner.removeFromTop (26);
-        customUrlLabel.setBounds (urlRow.removeFromLeft (92));
-        customUrlEditor.setBounds (urlRow);
-        cloudInner.removeFromTop (6);
-    }
-
-    auto voiceRow = cloudInner.removeFromTop (26);
+    // Row 2: Voice Model dropdown + Refresh
+    auto voiceRow = cloudInner.removeFromTop (28);
     voiceModelLabel.setBounds (voiceRow.removeFromLeft (78));
     refreshVoicesButton.setBounds (voiceRow.removeFromRight (106));
     voiceRow.removeFromRight (6);
     voiceModelBox.setBounds (voiceRow);
-    cloudInner.removeFromTop (6);
-
-    auto manualRow = cloudInner.removeFromTop (24);
-    manualVoiceIdLabel.setBounds (manualRow.removeFromLeft (78));
-    if (uploadVoiceButton.isVisible())
-    {
-        uploadVoiceButton.setBounds (manualRow.removeFromRight (106));
-        manualRow.removeFromRight (6);
-    }
-    manualVoiceIdEditor.setBounds (manualRow);
     cloudInner.removeFromTop (8);
 
-    auto optRow = cloudInner.removeFromTop (24);
-    removeNoiseToggle.setBounds (optRow.removeFromLeft (optRow.getWidth() / 2));
-    expressiveToggle.setBounds (optRow);
-    cloudInner.removeFromTop (6);
+    // Row 3: Voice ID + Upload / Train
+    auto manualRow = cloudInner.removeFromTop (28);
+    manualVoiceIdLabel.setBounds (manualRow.removeFromLeft (78));
+    uploadVoiceButton.setBounds (manualRow.removeFromRight (106));
+    manualRow.removeFromRight (6);
+    manualVoiceIdEditor.setBounds (manualRow);
+    cloudInner.removeFromTop (10);
 
-    // 3 Rotary knobs at bottom of Cloud card
+    // Row 4: Options
+    auto optRow = cloudInner.removeFromTop (24);
+    removeNoiseToggle.setBounds (optRow.removeFromLeft (160));
+    cloudInner.removeFromTop (8);
+
+    // 2 Centered rotary knobs at bottom of 101 Model card
     auto knobsArea = cloudInner;
-    const int kSlotW = knobsArea.getWidth() / 3;
-    const int kHeight = std::min (74, std::max (56, knobsArea.getHeight() - 14));
+    const int kSlotW = knobsArea.getWidth() / 2;
+    const int kHeight = std::min (82, std::max (58, knobsArea.getHeight() - 14));
 
     auto placeKnob = [&] (int idx, juce::Slider& s, juce::Label& l)
     {
         const int kx = knobsArea.getX() + idx * kSlotW;
         l.setBounds (kx, knobsArea.getY(), kSlotW, 14);
-        s.setBounds (kx + (kSlotW - 76) / 2, knobsArea.getY() + 12, 76, kHeight);
+        s.setBounds (kx + (kSlotW - 80) / 2, knobsArea.getY() + 12, 80, kHeight);
     };
     placeKnob (0, pitchShiftSlider, pitchShiftLabel);
     placeKnob (1, convStrengthSlider, convStrengthLabel);
-    placeKnob (2, modelMixSlider, modelMixLabel);
 
     // Footer status
     statusLabel.setBounds (margin + 10, h - footerH - 4, w - margin * 2 - 20, footerH);

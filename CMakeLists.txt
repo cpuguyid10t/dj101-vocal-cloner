@@ -13,6 +13,12 @@ endif()
 
 option(VOCALCLONER_BUILD_TESTS "Build unit tests" ON)
 option(VOCALCLONER_COPY_PLUGIN_AFTER_BUILD "Copy built plugin to system plugin folder" OFF)
+set(DJ101_DEFAULT_SERVER_URL "" CACHE STRING "Baked-in DJ 101 Voice Service URL (hidden from end users)")
+
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/DJ101BuildConfig.h"
+    "#pragma once\n#define DJ101_DEFAULT_SERVER_URL \"${DJ101_DEFAULT_SERVER_URL}\"\n"
+)
 
 include(FetchContent)
 
@@ -53,6 +59,7 @@ add_library(VocalClonerCore STATIC
 
 target_include_directories(VocalClonerCore PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
 
 target_link_libraries(VocalClonerCore PUBLIC

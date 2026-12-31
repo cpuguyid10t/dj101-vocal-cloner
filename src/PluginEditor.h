@@ -152,9 +152,9 @@ public:
 private:
     void timerCallback() override;
     void syncFromProcessor();
-    void updateProviderFields();
     void updateStudioDeckVisibility();
     void launchUploadOrTrainDialog();
+    void launchAccountAuthDialog();
     void configureRotaryKnob (juce::Slider& slider, juce::Label& label, const juce::String& text, const juce::String& suffix);
 
     VocalClonerAudioProcessor& audioProcessor;
@@ -209,21 +209,17 @@ private:
     juce::TextButton previewPitchButton { "Preview Pitch Fix" };
     juce::Label pitchSummaryLabel;
 
-    // Right column Card 2: Cloud Voice Provider
-    juce::Label providerLabel, apiKeyLabel, voiceModelLabel, manualVoiceIdLabel, customUrlLabel;
-    juce::ComboBox providerBox;
-    juce::TextEditor apiKeyEditor;
-    juce::ToggleButton showKeyToggle { "Show" };
+    // Right column Card 2: 101 Model Voice Engine
+    juce::Label accountLabel, accountStatusLabel, voiceModelLabel, manualVoiceIdLabel;
+    juce::TextButton accountActionButton { "Sign In / Join" };
     juce::TextButton refreshVoicesButton { "Refresh Voices" };
     juce::TextButton uploadVoiceButton { "Upload / Train" };
     juce::ComboBox voiceModelBox;
     juce::TextEditor manualVoiceIdEditor;
-    juce::TextEditor customUrlEditor;
 
-    juce::Slider pitchShiftSlider, convStrengthSlider, modelMixSlider;
-    juce::Label pitchShiftLabel, convStrengthLabel, modelMixLabel;
+    juce::Slider pitchShiftSlider, convStrengthSlider;
+    juce::Label pitchShiftLabel, convStrengthLabel;
     juce::ToggleButton removeNoiseToggle { "Remove Noise" };
-    juce::ToggleButton expressiveToggle { "Expressive Singing" };
 
     // Footer status
     juce::Label statusLabel;
@@ -235,10 +231,10 @@ private:
 
     std::unique_ptr<SliderAttach> dryWetAttach, outputGainAttach, punchFadeAttach;
     std::unique_ptr<SliderAttach> pitchStrengthAttach, pitchRetuneAttach;
-    std::unique_ptr<SliderAttach> pitchShiftAttach, convStrengthAttach, modelMixAttach;
+    std::unique_ptr<SliderAttach> pitchShiftAttach, convStrengthAttach;
     std::unique_ptr<ButtonAttach> bypassAttach, pitchEnabledAttach, pitchLiveAttach;
-    std::unique_ptr<ButtonAttach> removeNoiseAttach, expressiveAttach;
-    std::unique_ptr<ComboAttach>  keyAttach, scaleAttach, providerAttach;
+    std::unique_ptr<ButtonAttach> removeNoiseAttach;
+    std::unique_ptr<ComboAttach>  keyAttach, scaleAttach;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
     bool updatingVoiceCombo = false;

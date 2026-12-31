@@ -92,6 +92,15 @@ public:
     void cancelActiveJob();
     void refreshVoicesAsync();
 
+    // In-app DJ 101 Account (for 101 Model — completely hides backend URL/details)
+    void loginAccountAsync (const juce::String& email, const juce::String& password);
+    void registerAccountAsync (const juce::String& email, const juce::String& password, const juce::String& inviteCode);
+    void logoutAccountAsync();
+    void refreshAccountAsync();
+    bool isAccountSignedIn() const { return accountSession.signedIn && accountSession.token.isNotEmpty(); }
+    const vocalcloner::AccountSession& getAccountSession() const { return accountSession; }
+    juce::String get101ServiceBaseUrl() const;
+
     bool isBusy() const { return workerBusy.load (std::memory_order_acquire); }
 
     // Settings & voice selection
@@ -141,6 +150,7 @@ private:
     vocalcloner::LivePitchTelemetry liveTelemetry;
 
     vocalcloner::LocalUserConfig userConfig;
+    vocalcloner::AccountSession accountSession;
     std::vector<vocalcloner::VoiceInfo> availableVoices;
     juce::String selectedVoiceId;
     juce::String selectedVoiceName;
@@ -158,7 +168,7 @@ private:
     std::atomic<bool> workerBusy { false };
     std::atomic<bool> cancelFlag { false };
 
-    juce::String globalStatusText { "Ready - Load a track, Train 101 Voice, or hit REC / PUNCH to clone with 101 Model, Kits AI, or ElevenLabs." };
+    juce::String globalStatusText { "Ready - Sign in to your DJ 101 account, load a track, train a 101 Model voice, or hit REC / PUNCH." };
     bool globalStatusIsError = false;
 
     // Lifetime guard for async UI callbacks

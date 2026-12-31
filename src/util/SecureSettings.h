@@ -10,7 +10,9 @@ struct LocalUserConfig
     juce::String kitsApiKey;
     juce::String elevenLabsApiKey;
     juce::String customApiKey;
-    juce::String customEndpointUrl = "http://127.0.0.1:8000/convert";
+    juce::String customEndpointUrl;
+    juce::String dj101AccountEmail;
+    juce::String dj101SessionToken;
     juce::String kitsBaseUrl = "https://arpeggi.io/api/kits/v1";
     juce::String elevenLabsBaseUrl = "https://api.elevenlabs.io";
     juce::String elevenLabsOutputFormat = "mp3_44100_128";

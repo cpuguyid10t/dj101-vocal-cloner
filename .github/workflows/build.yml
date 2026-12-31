@@ -14,13 +14,10 @@ jobs:
         include:
           - os: macos-latest
             name: macOS-Universal-Installer
-            cmake_args: "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
           - os: windows-latest
             name: Windows-x64-Installer
-            cmake_args: "-A x64"
           - os: ubuntu-24.04
             name: Linux-x64-Installer
-            cmake_args: ""
 
     runs-on: ${{ matrix.os }}
 
@@ -37,13 +34,36 @@ jobs:
             libxinerama-dev libxcursor-dev libxcomposite-dev \
             libfreetype-dev libfontconfig1-dev
 
-      - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
+      - name: Configure CMake (macOS Universal)
+        if: runner.os == 'macOS'
+        env:
+          DJ101_SERVER_URL: ${{ vars.DJ101_SERVER_URL }}
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DDJ101_DEFAULT_SERVER_URL="$DJ101_SERVER_URL"
+
+      - name: Configure CMake (Windows x64)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          DJ101_SERVER_URL: ${{ vars.DJ101_SERVER_URL }}
+        run: |
+          cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release `
+            "-DDJ101_DEFAULT_SERVER_URL=$env:DJ101_SERVER_URL"
+
+      - name: Configure CMake (Linux x64)
+        if: runner.os == 'Linux'
+        env:
+          DJ101_SERVER_URL: ${{ vars.DJ101_SERVER_URL }}
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DDJ101_DEFAULT_SERVER_URL="$DJ101_SERVER_URL"
 
       - name: Build plugin, standalone app, and unit tests
         run: cmake --build build --config Release --parallel
 
-      - name: Run unit tests
+      - name: Run C++ unit tests
         run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Build unified macOS Universal .pkg installer (Standalone + AU + VST3)
