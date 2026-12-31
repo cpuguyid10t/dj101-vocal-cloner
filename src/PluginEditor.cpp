@@ -702,16 +702,16 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     setupFieldLabel (apiKeyLabel, "API Key (stored locally)");
     setupFieldLabel (voiceModelLabel, "Voice Model");
     setupFieldLabel (manualVoiceIdLabel, "Voice ID");
-    setupFieldLabel (customUrlLabel, "Custom URL");
+    setupFieldLabel (customUrlLabel, "101 Model URL");
 
     providerBox.addItem ("Kits AI (Singing)", 1);
     providerBox.addItem ("ElevenLabs", 2);
-    providerBox.addItem ("Modal RVC v2 / Custom HTTP", 3);
+    providerBox.addItem ("101 Model", 3);
     providerBox.onChange = [this]() { updateProviderFields(); };
     addAndMakeVisible (providerBox);
 
     apiKeyEditor.setPasswordCharacter (0x2022);
-    apiKeyEditor.setTextToShowWhenEmpty ("Paste API key / Modal token...", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
+    apiKeyEditor.setTextToShowWhenEmpty ("Paste API key / 101 Model token...", DJ101LookAndFeel::kSilverMuted.withAlpha (0.5f));
     apiKeyEditor.onFocusLost = [this]() { audioProcessor.setActiveApiKey (apiKeyEditor.getText()); };
     apiKeyEditor.onReturnKey = [this]() { audioProcessor.setActiveApiKey (apiKeyEditor.getText()); };
     addAndMakeVisible (apiKeyEditor);
@@ -737,7 +737,7 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     addAndMakeVisible (refreshVoicesButton);
 
     uploadVoiceButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kInTuneGreen.darker (0.45f));
-    uploadVoiceButton.setTooltip ("Select 1 or many dry vocal stems (.wav/.mp3/.flac) to train on Modal GPU, or a .pth + .index / .zip RVC model");
+    uploadVoiceButton.setTooltip ("Select 1 or many dry vocal stems (.wav/.mp3/.flac) to train a 101 Model voice, or a .pth + .index / .zip model");
     uploadVoiceButton.onClick = [this]()
     {
         audioProcessor.setActiveApiKey (apiKeyEditor.getText());
@@ -745,7 +745,7 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
         audioProcessor.saveUserConfig();
 
         fileChooser = std::make_unique<juce::FileChooser> (
-            "Select Vocal Stems (select multiple for 10-15 min) or RVC Model (.pth / .index / .zip)",
+            "Select Vocal Stems (select multiple for 10-15 min) or 101 Model (.pth / .index / .zip)",
             juce::File {},
             "*.wav;*.mp3;*.flac;*.pth;*.index;*.zip");
 
@@ -779,13 +779,13 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
                                       const double totalMb = static_cast<double> (totalBytes) / (1024.0 * 1024.0);
                                       const juce::String desc = singleZip
                                           ? ("Upload \"" + results[0].getFileName() + "\" (" + juce::String (totalMb, 1)
-                                             + " MB). Model ZIPs install instantly; vocal stem ZIPs train on your Modal A10 GPU.")
+                                             + " MB). Model ZIPs install instantly; vocal stem ZIPs train a new 101 Model voice.")
                                           : ("Selected " + juce::String (results.size()) + " vocal sample(s) ("
                                              + juce::String (totalMb, 1) + " MB total). Tip: aim for 10-15 min of dry vocals across takes.\n"
                                              "Use 'Add Stems Only' to upload more batches under the same Voice Name, then 'Start Training' on the final batch.");
 
                                       auto* aw = new juce::AlertWindow (
-                                          "Upload / Train RVC v2 Voice on Modal GPU",
+                                          "Upload / Train 101 Model Voice",
                                           desc,
                                           juce::MessageBoxIconType::NoIcon);
                                       aw->addTextEditor ("voiceName", defaultName, "Voice Name:");
@@ -1075,7 +1075,7 @@ void VocalClonerAudioProcessorEditor::paint (juce::Graphics& g)
 
     g.setColour (DJ101LookAndFeel::kSilverMuted);
     g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::plain)));
-    g.drawText ("Kits AI  /  ElevenLabs  /  Custom RVC & Seed-VC", 106, 66, 320, 16, juce::Justification::centredLeft);
+    g.drawText ("101 Model  /  Kits AI  /  ElevenLabs", 106, 66, 320, 16, juce::Justification::centredLeft);
 
     // Header bottom chrome divider
     g.setColour (DJ101LookAndFeel::kRoyalBlue.withAlpha (0.65f));
@@ -1240,7 +1240,7 @@ void VocalClonerAudioProcessorEditor::resized()
     if (customUrlEditor.isVisible())
     {
         auto urlRow = cloudInner.removeFromTop (26);
-        customUrlLabel.setBounds (urlRow.removeFromLeft (78));
+        customUrlLabel.setBounds (urlRow.removeFromLeft (92));
         customUrlEditor.setBounds (urlRow);
         cloudInner.removeFromTop (6);
     }

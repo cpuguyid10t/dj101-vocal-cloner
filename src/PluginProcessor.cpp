@@ -66,7 +66,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VocalClonerAudioProcessor::c
     // Voice Conversion
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { ParamIDs::provider, 1 }, "Provider",
-        juce::StringArray { "Kits AI (Singing)", "ElevenLabs", "Modal RVC v2 / Custom HTTP" }, 0));
+        juce::StringArray { "Kits AI (Singing)", "ElevenLabs", "101 Model" }, 0));
 
     params.push_back (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { ParamIDs::pitchShift, 1 }, "Pitch Shift", -12, 12, 0));
@@ -584,7 +584,7 @@ void VocalClonerAudioProcessor::uploadOrTrainCustomVoiceAsync (const juce::Strin
     const auto endpointUrl = userConfig.customEndpointUrl;
     auto alive = aliveFlag;
 
-    setStatus ("Uploading " + juce::String (files.size()) + " file(s) to Modal RVC v2 server...");
+    setStatus ("Uploading " + juce::String (files.size()) + " file(s) to 101 Model...");
     notifyUI();
 
     workerPool.addJob ([this, alive, apiKey, endpointUrl, voiceName, files, epochs, startTraining]()

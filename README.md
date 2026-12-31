@@ -31,7 +31,7 @@ A cross-platform **JUCE (C++20)** DAW audio plugin for **cloud singing voice clo
 1. Sign in to [elevenlabs.io](https://elevenlabs.io), open **API Keys**, and create a key with **Voices** + **Speech-to-Speech / Voice Changer** permissions.
 2. In the plugin, select **ElevenLabs**, paste your API key, and click **Refresh Voices**.
 
-### Your Own Modal RVC v2 Server (Recommended for Low Cost & Trained Singer Punch-Ins)
+### 101 Model (Your Own Modal RVC v2 Server — Recommended for Studio Punch-Ins)
 See [`modal_server/README.md`](modal_server/README.md) for the full 4-command setup:
 ```bash
 pip install modal
@@ -39,7 +39,7 @@ modal setup
 modal secret create dj101-auth DJ101_API_TOKEN="your-secret-token"
 modal deploy modal_server/app.py
 ```
-Then select **Modal RVC v2 / Custom HTTP** in the plugin, paste your Modal endpoint URL (`https://<user>--dj101-vocal-cloner-rvc-fastapi-app.modal.run/convert`) and token, and click **Upload / Train** to either install a `.pth`/`.zip` RVC v2 voice instantly or train a new singer from a dry vocal `.wav` on a Modal A10 GPU.
+Then select **101 Model** in the plugin, paste your endpoint URL (`https://<user>--dj101-vocal-cloner-rvc-fastapi-app.modal.run/convert`) into **101 Model URL** and your token into **API Key**, and click **Upload / Train** to install a `.pth`/`.index`/`.zip` model or train a new singer from multiple dry vocal stems.
 
 ---
 

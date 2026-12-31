@@ -26,7 +26,7 @@ struct VoiceUploadResult
 class CustomHttpClient final : public IVoiceProvider
 {
 public:
-    juce::String getDisplayName() const override { return "Modal RVC v2 / Custom HTTP"; }
+    juce::String getDisplayName() const override { return "101 Model"; }
 
     static juce::String deriveBaseUrl (const juce::String& endpointUrl);
 

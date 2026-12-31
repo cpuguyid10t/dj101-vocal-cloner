@@ -24,8 +24,8 @@ Serverless GPU backend for **DJ 101 VocalCloner** powered by **Modal** + **Appli
    ```
    *(The first deploy takes a few minutes while Modal caches the CUDA + Applio 3.8.1 image and downloads RVC base weights. Subsequent deploys take seconds.)*
 4. **Copy the printed endpoint URL** (looks like `https://<your-modal-user>--dj101-vocal-cloner-rvc-fastapi-app.modal.run`) and paste it into **DJ 101 VocalCloner**:
-   - **Provider:** `Custom HTTP`
-   - **Custom URL:** `https://<your-modal-user>--dj101-vocal-cloner-rvc-fastapi-app.modal.run/convert`
+   - **Provider:** `101 Model`
+   - **101 Model URL:** `https://<your-modal-user>--dj101-vocal-cloner-rvc-fastapi-app.modal.run/convert`
    - **API Key:** the `DJ101_API_TOKEN` you set in step 2.
 
 ## Adding Voices (Two Ways)
