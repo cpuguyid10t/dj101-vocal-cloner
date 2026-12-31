@@ -98,6 +98,29 @@ private:
     bool dragOver = false;
 };
 
+class TrackTimelineComponent final : public juce::Component,
+                                     public juce::FileDragAndDropTarget
+{
+public:
+    explicit TrackTimelineComponent (VocalClonerAudioProcessor& proc);
+
+    void paint (juce::Graphics& g) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override;
+    void fileDragExit (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray& files, int, int) override;
+
+private:
+    void scrubToMouseX (int mouseX);
+    static juce::String formatTime (double seconds);
+
+    VocalClonerAudioProcessor& processor;
+    bool dragOver = false;
+};
+
 class ClipListModel final : public juce::ListBoxModel
 {
 public:
@@ -124,23 +147,39 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress& key) override;
 
 private:
     void timerCallback() override;
     void syncFromProcessor();
     void updateProviderFields();
+    void updateStudioDeckVisibility();
+    void launchUploadOrTrainDialog();
     void configureRotaryKnob (juce::Slider& slider, juce::Label& label, const juce::String& text, const juce::String& suffix);
 
     VocalClonerAudioProcessor& audioProcessor;
     DJ101LookAndFeel lookAndFeel;
     juce::Image logoImage;
     float vinylAngleRadians = 0.0f;
+    bool studioDeckVisible = false;
 
     // Header controls
     LivePitchTunerComponent tunerView;
     juce::Slider dryWetSlider, outputGainSlider;
     juce::Label dryWetLabel, outputGainLabel;
     juce::ToggleButton bypassButton { "Bypass" };
+    juce::TextButton studioDeckToggle { "Studio Deck" };
+
+    // Standalone Studio Track Deck controls
+    TrackTimelineComponent trackTimelineView;
+    juce::TextButton loadTrackButton { "Load Track" };
+    juce::TextButton playTrackButton { "Play" };
+    juce::TextButton stopTrackButton { "Stop" };
+    juce::ComboBox deckModeBox;
+    juce::Label trackVolLabel;
+    juce::Slider trackVolSlider;
+    juce::TextButton quickTrainVoiceButton { "Train 101 Voice" };
+    juce::TextButton exportMixButton { "Export Mix WAV" };
 
     // Left column: waveform, transport, audition, clip list
     WaveformViewComponent waveformView;

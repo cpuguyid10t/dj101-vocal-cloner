@@ -99,12 +99,14 @@ void VocalClonerAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
 
     const int channels = std::max (1, std::max (getTotalNumInputChannels(), getTotalNumOutputChannels()));
     clipEngine.prepare (currentSampleRate, currentBlockSize, channels);
+    trackDeck.prepare (currentSampleRate);
     realtimePitch.prepare (currentSampleRate, currentBlockSize, channels);
 }
 
 void VocalClonerAudioProcessor::releaseResources()
 {
     clipEngine.reset();
+    trackDeck.reset();
     realtimePitch.reset();
 }
 
@@ -178,7 +180,37 @@ void VocalClonerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
     const float gainLin = juce::Decibels::decibelsToGain (gainDb);
     const bool bypass = apvts.getRawParameterValue (ParamIDs::bypassClips)->load() > 0.5f;
 
-    clipEngine.processAudio (buffer, hostIsPlaying, hostSamplePos, dryWet, gainLin, bypass);
+    // Standalone Studio Track Deck mode (when DAW host transport is not running)
+    if (! hostIsPlaying && trackDeck.isPlaying())
+    {
+        if (clipEngine.isRecording())
+        {
+            // Capture clean dry mic input FIRST so the backing track never bleeds into the vocal punch-in
+            const int64_t recPos = trackDeck.getPlayheadSample();
+            clipEngine.captureInputOnly (buffer, true, recPos);
+
+            // Mix loaded backing track onto the output so the singer hears the track while recording
+            trackDeck.renderBlock (buffer, true);
+            if (std::abs (gainLin - 1.0f) > 1e-4f)
+                buffer.applyGain (gainLin);
+        }
+        else
+        {
+            // Play loaded track + all enabled cloned punch-ins locked to the TrackDeck timeline
+            const int64_t deckPos = trackDeck.renderBlock (buffer, false);
+            clipEngine.processAudio (buffer,
+                                     true,
+                                     deckPos,
+                                     dryWet,
+                                     gainLin,
+                                     bypass,
+                                     ! trackDeck.isReplaceMode(),
+                                     true);
+        }
+        return;
+    }
+
+    clipEngine.processAudio (buffer, hostIsPlaying, hostSamplePos, dryWet, gainLin, bypass, false, false);
 }
 
 void VocalClonerAudioProcessor::timerCallback()
@@ -213,6 +245,20 @@ void VocalClonerAudioProcessor::startRecordingOrArm (bool autoPunchWithDawTransp
     const bool hostPlaying = lastHostIsPlaying.load (std::memory_order_relaxed);
     const int64_t hostSample = lastHostSamplePos.load (std::memory_order_relaxed);
 
+    // Standalone Studio Deck overdub punch-in: roll the loaded track automatically from current playhead!
+    if (! hostPlaying && trackDeck.hasTrack())
+    {
+        armedWaitingForDaw.store (false, std::memory_order_release);
+        autoPunchActive.store (false, std::memory_order_release);
+        const int64_t anchor = trackDeck.getPlayheadSample();
+        clipEngine.startRecording (anchor);
+        trackDeck.play();
+        setStatus ("Punch-in recording over \"" + trackDeck.getTrackName() + "\" at "
+                   + juce::String (static_cast<double> (anchor) / currentSampleRate, 2) + "s...");
+        notifyUI();
+        return;
+    }
+
     if (autoPunchWithDawTransport && wrapperType != wrapperType_Standalone && ! hostPlaying)
     {
         armedWaitingForDaw.store (true, std::memory_order_release);
@@ -232,6 +278,9 @@ int VocalClonerAudioProcessor::stopRecording()
 {
     armedWaitingForDaw.store (false, std::memory_order_release);
     autoPunchActive.store (false, std::memory_order_release);
+
+    if (trackDeck.isPlaying())
+        trackDeck.pause();
 
     if (! clipEngine.isRecording())
     {
@@ -267,7 +316,9 @@ int VocalClonerAudioProcessor::importAudioFile (const juce::File& file, juce::St
         return 0;
     }
 
-    const int64_t anchor = lastHostSamplePos.load (std::memory_order_relaxed);
+    const int64_t anchor = lastHostIsPlaying.load (std::memory_order_relaxed)
+                               ? lastHostSamplePos.load (std::memory_order_relaxed)
+                               : (trackDeck.hasTrack() ? trackDeck.getPlayheadSample() : 0);
     const int newId = clipEngine.addImportedClip (file.getFileNameWithoutExtension(), loaded, currentSampleRate, anchor);
     if (newId > 0)
     {
@@ -279,6 +330,23 @@ int VocalClonerAudioProcessor::importAudioFile (const juce::File& file, juce::St
 
     notifyUI();
     return newId;
+}
+
+bool VocalClonerAudioProcessor::loadBackingTrackFile (const juce::File& file, juce::String& outError)
+{
+    juce::AudioBuffer<float> loaded;
+    if (! vocalcloner::AudioFileIO::readAudioFile (file, loaded, currentSampleRate, nullptr, &outError))
+    {
+        setStatus ("Track load failed: " + outError, true);
+        notifyUI();
+        return false;
+    }
+
+    trackDeck.loadTrack (file.getFileNameWithoutExtension(), loaded, currentSampleRate);
+    const double secs = static_cast<double> (loaded.getNumSamples()) / currentSampleRate;
+    setStatus ("Loaded track \"" + file.getFileName() + "\" (" + juce::String (secs, 1) + "s) - click waveform to set punch-in point.");
+    notifyUI();
+    return true;
 }
 
 bool VocalClonerAudioProcessor::exportClipToWav (int clipId,
@@ -302,6 +370,26 @@ bool VocalClonerAudioProcessor::exportClipToWav (int clipId,
 
     const bool ok = vocalcloner::AudioFileIO::writeWavFile (targetFile, *audio, currentSampleRate, 24, &outError);
     setStatus (ok ? ("Exported WAV: " + targetFile.getFileName()) : ("Export failed: " + outError), ! ok);
+    notifyUI();
+    return ok;
+}
+
+bool VocalClonerAudioProcessor::exportMixdownToWav (const juce::File& targetFile, juce::String& outError)
+{
+    const float dryWet = apvts.getRawParameterValue (ParamIDs::dryWet)->load();
+    const float gainLin = juce::Decibels::decibelsToGain (apvts.getRawParameterValue (ParamIDs::outputGain)->load());
+
+    auto mix = vocalcloner::TrackDeck::renderMixdown (trackDeck, clipEngine, dryWet, gainLin);
+    if (mix.getNumSamples() <= 0)
+    {
+        outError = "Load a backing track or clone a vocal clip before exporting mixdown.";
+        setStatus (outError, true);
+        notifyUI();
+        return false;
+    }
+
+    const bool ok = vocalcloner::AudioFileIO::writeWavFile (targetFile, mix, currentSampleRate, 24, &outError);
+    setStatus (ok ? ("Exported Master Mixdown: " + targetFile.getFileName()) : ("Mixdown export failed: " + outError), ! ok);
     notifyUI();
     return ok;
 }

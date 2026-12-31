@@ -397,6 +397,147 @@ void WaveformViewComponent::filesDropped (const juce::StringArray& files, int, i
 }
 
 // =============================================================================
+// TrackTimelineComponent (Standalone Studio Song Timeline)
+// =============================================================================
+
+TrackTimelineComponent::TrackTimelineComponent (VocalClonerAudioProcessor& proc)
+    : processor (proc)
+{
+}
+
+juce::String TrackTimelineComponent::formatTime (double seconds)
+{
+    if (seconds < 0.0) seconds = 0.0;
+    const int mins = static_cast<int> (seconds) / 60;
+    const double rem = seconds - static_cast<double> (mins * 60);
+    return juce::String::formatted ("%02d:%04.1f", mins, rem);
+}
+
+void TrackTimelineComponent::paint (juce::Graphics& g)
+{
+    auto area = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (DJ101LookAndFeel::kBgObsidian);
+    g.fillRoundedRectangle (area, 6.0f);
+
+    const auto& deck = processor.getTrackDeck();
+    const auto trackBuf = deck.getTrackBuffer();
+    const int64_t trackLen = deck.getLengthInSamples();
+    const double sr = std::max (1.0, deck.getSampleRate());
+
+    if (trackBuf == nullptr || trackLen <= 0)
+    {
+        g.setColour (DJ101LookAndFeel::kSilverMuted);
+        g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::plain)));
+        g.drawText ("Standalone Studio: Click 'Load Track' or drop a beat / song WAV / MP3 here, then click anywhere to punch in",
+                    area, juce::Justification::centred);
+    }
+    else
+    {
+        const int innerX = static_cast<int> (area.getX()) + 6;
+        const int w = static_cast<int> (area.getWidth()) - 12;
+        const float midY = area.getCentreY();
+        const float halfH = area.getHeight() * 0.42f;
+        const float* data = trackBuf->getReadPointer (0);
+
+        // Draw backing track waveform
+        if (w > 4)
+        {
+            g.setColour (DJ101LookAndFeel::kSilverMuted.withAlpha (0.55f));
+            const double samplesPerPixel = static_cast<double> (trackLen) / static_cast<double> (w);
+            for (int px = 0; px < w; ++px)
+            {
+                const int s0 = static_cast<int> (px * samplesPerPixel);
+                const int s1 = std::min (static_cast<int> (trackLen), std::max (s0 + 1, static_cast<int> ((px + 1) * samplesPerPixel)));
+                const int step = std::max (1, (s1 - s0) / 16);
+                float peak = 0.0f;
+                for (int i = s0; i < s1; i += step)
+                    peak = std::max (peak, std::abs (data[i]));
+
+                const float h = std::max (1.0f, peak * halfH);
+                g.drawVerticalLine (innerX + px, midY - h, midY + h);
+            }
+
+            // Overlay punch-in clip regions on top of the song timeline
+            const auto clips = processor.getClipEngine().getClipsSnapshot();
+            for (const auto& c : clips)
+            {
+                const int clipLen = c.getLengthInSamples();
+                if (clipLen <= 0)
+                    continue;
+
+                const float x0 = static_cast<float> (innerX) + static_cast<float> (c.startSampleInHost) / static_cast<float> (trackLen) * static_cast<float> (w);
+                const float cw = std::max (4.0f, static_cast<float> (clipLen) / static_cast<float> (trackLen) * static_cast<float> (w));
+                const juce::Rectangle<float> region (x0, area.getY() + 3.0f, cw, area.getHeight() - 6.0f);
+
+                const auto col = (c.state == vocalcloner::ClipState::Ready)
+                                     ? DJ101LookAndFeel::kElectricBlue
+                                     : DJ101LookAndFeel::kWarnAmber;
+                g.setColour (col.withAlpha (c.enabled ? 0.34f : 0.12f));
+                g.fillRoundedRectangle (region, 3.0f);
+                g.setColour (col.withAlpha (c.enabled ? 0.9f : 0.35f));
+                g.drawRoundedRectangle (region, 3.0f, 1.0f);
+            }
+
+            // Playhead cursor
+            const float normPos = juce::jlimit (0.0f, 1.0f,
+                                                static_cast<float> (deck.getPlayheadSample()) / static_cast<float> (trackLen));
+            const float phX = static_cast<float> (innerX) + normPos * static_cast<float> (w);
+            g.setColour (processor.isRecording() ? DJ101LookAndFeel::kRecordRed : DJ101LookAndFeel::kChromeWhite);
+            g.drawVerticalLine (static_cast<int> (phX), area.getY() + 2.0f, area.getBottom() - 2.0f);
+        }
+
+        // Track title + time readout overlay
+        const juce::String info = deck.getTrackName() + "   |   "
+                                  + formatTime (static_cast<double> (deck.getPlayheadSample()) / sr)
+                                  + " / " + formatTime (static_cast<double> (trackLen) / sr);
+        g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        g.setColour (DJ101LookAndFeel::kBgObsidian.withAlpha (0.72f));
+        g.fillRoundedRectangle (area.getX() + 6.0f, area.getY() + 4.0f, 250.0f, 17.0f, 4.0f);
+        g.setColour (DJ101LookAndFeel::kChromeWhite);
+        g.drawText (info, static_cast<int> (area.getX()) + 12, static_cast<int> (area.getY()) + 4, 240, 17, juce::Justification::centredLeft, true);
+    }
+
+    g.setColour (dragOver ? DJ101LookAndFeel::kElectricBlue : DJ101LookAndFeel::kBorderChrome);
+    g.drawRoundedRectangle (area, 6.0f, dragOver ? 2.0f : 1.0f);
+}
+
+void TrackTimelineComponent::scrubToMouseX (int mouseX)
+{
+    const int64_t len = processor.getTrackDeck().getLengthInSamples();
+    if (len <= 0)
+        return;
+
+    const float frac = juce::jlimit (0.0f, 1.0f, static_cast<float> (mouseX - 6) / static_cast<float> (std::max (1, getWidth() - 12)));
+    processor.getTrackDeck().setPlayheadSample (static_cast<int64_t> (std::llround (frac * static_cast<double> (len))));
+    repaint();
+}
+
+void TrackTimelineComponent::mouseDown (const juce::MouseEvent& e) { scrubToMouseX (e.x); }
+void TrackTimelineComponent::mouseDrag (const juce::MouseEvent& e) { scrubToMouseX (e.x); }
+
+bool TrackTimelineComponent::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+        if (f.endsWithIgnoreCase (".wav") || f.endsWithIgnoreCase (".mp3") || f.endsWithIgnoreCase (".flac") || f.endsWithIgnoreCase (".aif"))
+            return true;
+    return false;
+}
+
+void TrackTimelineComponent::fileDragEnter (const juce::StringArray&, int, int) { dragOver = true; repaint(); }
+void TrackTimelineComponent::fileDragExit (const juce::StringArray&)            { dragOver = false; repaint(); }
+
+void TrackTimelineComponent::filesDropped (const juce::StringArray& files, int, int)
+{
+    dragOver = false;
+    if (! files.isEmpty())
+    {
+        juce::String err;
+        processor.loadBackingTrackFile (juce::File (files[0]), err);
+    }
+    repaint();
+}
+
+// =============================================================================
 // ClipListModel
 // =============================================================================
 
@@ -520,16 +661,138 @@ void ClipListModel::selectedRowsChanged (int lastRowSelected)
 VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAudioProcessor& p)
     : AudioProcessorEditor (&p),
       audioProcessor (p),
+      trackTimelineView (p),
       waveformView (p)
 {
     setLookAndFeel (&lookAndFeel);
     logoImage = juce::ImageCache::getFromMemory (VocalClonerData::dj101_logo_png, VocalClonerData::dj101_logo_pngSize);
+    studioDeckVisible = audioProcessor.isStandaloneMode();
 
     // Header
     addAndMakeVisible (tunerView);
     configureRotaryKnob (dryWetSlider, dryWetLabel, "DRY / WET", "");
     configureRotaryKnob (outputGainSlider, outputGainLabel, "OUTPUT", " dB");
     addAndMakeVisible (bypassButton);
+
+    studioDeckToggle.setClickingTogglesState (true);
+    studioDeckToggle.setToggleState (studioDeckVisible, juce::dontSendNotification);
+    studioDeckToggle.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    studioDeckToggle.setColour (juce::TextButton::buttonOnColourId, DJ101LookAndFeel::kRoyalBlue);
+    studioDeckToggle.setTooltip ("Show or hide the Standalone Studio Track Deck (load beat/song, scrub, punch-in, export mix)");
+    studioDeckToggle.onClick = [this]()
+    {
+        studioDeckVisible = studioDeckToggle.getToggleState();
+        const int targetH = studioDeckVisible ? std::max (getHeight(), 810)
+                                              : std::max (680, getHeight() - 130);
+        setSize (getWidth(), targetH);
+        updateStudioDeckVisibility();
+    };
+    addAndMakeVisible (studioDeckToggle);
+
+    // Standalone Studio Track Deck
+    addChildComponent (trackTimelineView);
+
+    loadTrackButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kRoyalBlue.darker (0.15f));
+    loadTrackButton.setTooltip ("Load a beat or vocal track (.wav, .mp3, .flac, .aif) onto the Studio Deck");
+    loadTrackButton.onClick = [this]()
+    {
+        fileChooser = std::make_unique<juce::FileChooser> ("Load Backing Beat or Vocal Track", juce::File {}, "*.wav;*.mp3;*.flac;*.aif");
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      const auto f = fc.getResult();
+                                      if (f.existsAsFile())
+                                      {
+                                          juce::String err;
+                                          audioProcessor.loadBackingTrackFile (f, err);
+                                      }
+                                  });
+    };
+    addChildComponent (loadTrackButton);
+
+    playTrackButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    playTrackButton.setTooltip ("Play / Pause the loaded track (Spacebar)");
+    playTrackButton.onClick = [this]()
+    {
+        auto& deck = audioProcessor.getTrackDeck();
+        if (deck.isPlaying())
+        {
+            deck.pause();
+        }
+        else if (deck.hasTrack())
+        {
+            audioProcessor.getClipEngine().stopAudition();
+            deck.play();
+        }
+    };
+    addChildComponent (playTrackButton);
+
+    stopTrackButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    stopTrackButton.setTooltip ("Stop playback and return to start of track");
+    stopTrackButton.onClick = [this]()
+    {
+        if (audioProcessor.isRecording())
+            audioProcessor.stopRecording();
+        audioProcessor.getTrackDeck().stop();
+    };
+    addChildComponent (stopTrackButton);
+
+    deckModeBox.addItem ("Mix Over Beat", 1);
+    deckModeBox.addItem ("Replace Track", 2);
+    deckModeBox.setSelectedId (audioProcessor.getTrackDeck().isReplaceMode() ? 2 : 1, juce::dontSendNotification);
+    deckModeBox.setTooltip ("Mix Over Beat layers cloned punch-ins over your beat; Replace Track crossfades the track out during punch-ins");
+    deckModeBox.onChange = [this]()
+    {
+        audioProcessor.getTrackDeck().setReplaceMode (deckModeBox.getSelectedId() == 2);
+    };
+    addChildComponent (deckModeBox);
+
+    trackVolLabel.setText ("Track Vol", juce::dontSendNotification);
+    trackVolLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    trackVolLabel.setColour (juce::Label::textColourId, DJ101LookAndFeel::kSilverMuted);
+    addChildComponent (trackVolLabel);
+
+    trackVolSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    trackVolSlider.setRange (0.0, 1.25, 0.01);
+    trackVolSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 44, 20);
+    trackVolSlider.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + "%"; };
+    trackVolSlider.setValue (audioProcessor.getTrackDeck().getTrackGain(), juce::dontSendNotification);
+    trackVolSlider.updateText();
+    trackVolSlider.onValueChange = [this]()
+    {
+        audioProcessor.getTrackDeck().setTrackGain (static_cast<float> (trackVolSlider.getValue()));
+    };
+    addChildComponent (trackVolSlider);
+
+    quickTrainVoiceButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kInTuneGreen.darker (0.45f));
+    quickTrainVoiceButton.setTooltip ("Select 1 or many dry vocal training tracks (10-15 min) and train a 101 Model voice");
+    quickTrainVoiceButton.onClick = [this]()
+    {
+        providerBox.setSelectedId (3, juce::sendNotificationSync);
+        launchUploadOrTrainDialog();
+    };
+    addChildComponent (quickTrainVoiceButton);
+
+    exportMixButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
+    exportMixButton.setTooltip ("Export the loaded track + all enabled cloned punch-ins as a 24-bit WAV mixdown");
+    exportMixButton.onClick = [this]()
+    {
+        fileChooser = std::make_unique<juce::FileChooser> (
+            "Export Studio Mixdown WAV",
+            juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("dj101_studio_mixdown.wav"),
+            "*.wav");
+        fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      const auto f = fc.getResult();
+                                      if (f != juce::File {})
+                                      {
+                                          juce::String err;
+                                          audioProcessor.exportMixdownToWav (f, err);
+                                      }
+                                  });
+    };
+    addChildComponent (exportMixButton);
 
     // Left column: Waveform & punch-in transport
     addAndMakeVisible (waveformView);
@@ -549,10 +812,11 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     {
         audioProcessor.stopRecording();
         audioProcessor.getClipEngine().stopAudition();
+        audioProcessor.getTrackDeck().pause();
     };
     addAndMakeVisible (stopRecButton);
 
-    autoPunchToggle.setToggleState (true, juce::dontSendNotification);
+    autoPunchToggle.setToggleState (! audioProcessor.isStandaloneMode(), juce::dontSendNotification);
     addAndMakeVisible (autoPunchToggle);
 
     loadWavButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kPanelRaised);
@@ -738,78 +1002,7 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
 
     uploadVoiceButton.setColour (juce::TextButton::buttonColourId, DJ101LookAndFeel::kInTuneGreen.darker (0.45f));
     uploadVoiceButton.setTooltip ("Select 1 or many dry vocal stems (.wav/.mp3/.flac) to train a 101 Model voice, or a .pth + .index / .zip model");
-    uploadVoiceButton.onClick = [this]()
-    {
-        audioProcessor.setActiveApiKey (apiKeyEditor.getText());
-        audioProcessor.getUserConfig().customEndpointUrl = customUrlEditor.getText().trim();
-        audioProcessor.saveUserConfig();
-
-        fileChooser = std::make_unique<juce::FileChooser> (
-            "Select Vocal Stems (select multiple for 10-15 min) or 101 Model (.pth / .index / .zip)",
-            juce::File {},
-            "*.wav;*.mp3;*.flac;*.pth;*.index;*.zip");
-
-        fileChooser->launchAsync (juce::FileBrowserComponent::openMode
-                                      | juce::FileBrowserComponent::canSelectFiles
-                                      | juce::FileBrowserComponent::canSelectMultipleItems,
-                                  [this] (const juce::FileChooser& fc)
-                                  {
-                                      const auto results = fc.getResults();
-                                      if (results.isEmpty())
-                                          return;
-
-                                      bool hasModelPth = false;
-                                      bool singleZip = (results.size() == 1 && results[0].getFileExtension().equalsIgnoreCase (".zip"));
-                                      int64_t totalBytes = 0;
-                                      for (const auto& f : results)
-                                      {
-                                          totalBytes += f.getSize();
-                                          if (f.getFileExtension().equalsIgnoreCase (".pth"))
-                                              hasModelPth = true;
-                                      }
-
-                                      const auto defaultName = results[0].getFileNameWithoutExtension();
-
-                                      if (hasModelPth)
-                                      {
-                                          audioProcessor.uploadOrTrainCustomVoiceAsync (defaultName, results, 200, true);
-                                          return;
-                                      }
-
-                                      const double totalMb = static_cast<double> (totalBytes) / (1024.0 * 1024.0);
-                                      const juce::String desc = singleZip
-                                          ? ("Upload \"" + results[0].getFileName() + "\" (" + juce::String (totalMb, 1)
-                                             + " MB). Model ZIPs install instantly; vocal stem ZIPs train a new 101 Model voice.")
-                                          : ("Selected " + juce::String (results.size()) + " vocal sample(s) ("
-                                             + juce::String (totalMb, 1) + " MB total). Tip: aim for 10-15 min of dry vocals across takes.\n"
-                                             "Use 'Add Stems Only' to upload more batches under the same Voice Name, then 'Start Training' on the final batch.");
-
-                                      auto* aw = new juce::AlertWindow (
-                                          "Upload / Train 101 Model Voice",
-                                          desc,
-                                          juce::MessageBoxIconType::NoIcon);
-                                      aw->addTextEditor ("voiceName", defaultName, "Voice Name:");
-                                      aw->addTextEditor ("epochs", "200", "Epochs (20-600):");
-                                      aw->addButton ("Start Training", 1, juce::KeyPress (juce::KeyPress::returnKey));
-                                      if (! singleZip)
-                                          aw->addButton ("Add Stems Only", 2);
-                                      aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-
-                                      aw->enterModalState (true, juce::ModalCallbackFunction::create ([this, aw, results, defaultName] (int r)
-                                      {
-                                          std::unique_ptr<juce::AlertWindow> owned (aw);
-                                          if (r == 1 || r == 2)
-                                          {
-                                              const auto name = owned->getTextEditorContents ("voiceName").trim();
-                                              const int epochs = juce::jlimit (20, 600, owned->getTextEditorContents ("epochs").getIntValue());
-                                              audioProcessor.uploadOrTrainCustomVoiceAsync (name.isNotEmpty() ? name : defaultName,
-                                                                                            results,
-                                                                                            epochs > 0 ? epochs : 200,
-                                                                                            r == 1);
-                                          }
-                                      }));
-                                  });
-    };
+    uploadVoiceButton.onClick = [this]() { launchUploadOrTrainDialog(); };
     addAndMakeVisible (uploadVoiceButton);
 
     voiceModelBox.setTextWhenNothingSelected ("Click Refresh Voices or enter Voice ID...");
@@ -880,9 +1073,11 @@ VocalClonerAudioProcessorEditor::VocalClonerAudioProcessorEditor (VocalClonerAud
     updateProviderFields();
     syncFromProcessor();
 
+    setWantsKeyboardFocus (true);
     setResizable (true, true);
-    setResizeLimits (860, 600, 1400, 960);
-    setSize (980, 680);
+    setResizeLimits (860, 600, 1440, 1020);
+    setSize (studioDeckVisible ? 1000 : 980, studioDeckVisible ? 810 : 680);
+    updateStudioDeckVisibility();
 
     startTimerHz (30);
 }
@@ -892,6 +1087,117 @@ VocalClonerAudioProcessorEditor::~VocalClonerAudioProcessorEditor()
     stopTimer();
     audioProcessor.onStateChanged = nullptr;
     setLookAndFeel (nullptr);
+}
+
+void VocalClonerAudioProcessorEditor::launchUploadOrTrainDialog()
+{
+    audioProcessor.setActiveApiKey (apiKeyEditor.getText());
+    audioProcessor.getUserConfig().customEndpointUrl = customUrlEditor.getText().trim();
+    audioProcessor.saveUserConfig();
+
+    fileChooser = std::make_unique<juce::FileChooser> (
+        "Select Vocal Stems (select multiple for 10-15 min) or 101 Model (.pth / .index / .zip)",
+        juce::File {},
+        "*.wav;*.mp3;*.flac;*.pth;*.index;*.zip");
+
+    fileChooser->launchAsync (juce::FileBrowserComponent::openMode
+                                  | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  const auto results = fc.getResults();
+                                  if (results.isEmpty())
+                                      return;
+
+                                  bool hasModelPth = false;
+                                  const bool singleZip = (results.size() == 1 && results[0].getFileExtension().equalsIgnoreCase (".zip"));
+                                  int64_t totalBytes = 0;
+                                  for (const auto& f : results)
+                                  {
+                                      totalBytes += f.getSize();
+                                      if (f.getFileExtension().equalsIgnoreCase (".pth"))
+                                          hasModelPth = true;
+                                  }
+
+                                  const auto defaultName = results[0].getFileNameWithoutExtension();
+
+                                  if (hasModelPth)
+                                  {
+                                      audioProcessor.uploadOrTrainCustomVoiceAsync (defaultName, results, 200, true);
+                                      return;
+                                  }
+
+                                  const double totalMb = static_cast<double> (totalBytes) / (1024.0 * 1024.0);
+                                  const juce::String desc = singleZip
+                                      ? ("Upload \"" + results[0].getFileName() + "\" (" + juce::String (totalMb, 1)
+                                         + " MB). Model ZIPs install instantly; vocal stem ZIPs train a new 101 Model voice.")
+                                      : ("Selected " + juce::String (results.size()) + " vocal sample(s) ("
+                                         + juce::String (totalMb, 1) + " MB total). Tip: aim for 10-15 min of dry vocals across takes.\n"
+                                         "Use 'Add Stems Only' to upload more batches under the same Voice Name, then 'Start Training' on the final batch.");
+
+                                  auto* aw = new juce::AlertWindow (
+                                      "Upload / Train 101 Model Voice",
+                                      desc,
+                                      juce::MessageBoxIconType::NoIcon);
+                                  aw->addTextEditor ("voiceName", defaultName, "Voice Name:");
+                                  aw->addTextEditor ("epochs", "200", "Epochs (20-600):");
+                                  aw->addButton ("Start Training", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                                  if (! singleZip)
+                                      aw->addButton ("Add Stems Only", 2);
+                                  aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+                                  aw->enterModalState (true, juce::ModalCallbackFunction::create ([this, aw, results, defaultName] (int r)
+                                  {
+                                      std::unique_ptr<juce::AlertWindow> owned (aw);
+                                      if (r == 1 || r == 2)
+                                      {
+                                          const auto name = owned->getTextEditorContents ("voiceName").trim();
+                                          const int epochs = juce::jlimit (20, 600, owned->getTextEditorContents ("epochs").getIntValue());
+                                          audioProcessor.uploadOrTrainCustomVoiceAsync (name.isNotEmpty() ? name : defaultName,
+                                                                                        results,
+                                                                                        epochs > 0 ? epochs : 200,
+                                                                                        r == 1);
+                                      }
+                                  }));
+                              });
+}
+
+void VocalClonerAudioProcessorEditor::updateStudioDeckVisibility()
+{
+    trackTimelineView.setVisible (studioDeckVisible);
+    loadTrackButton.setVisible (studioDeckVisible);
+    playTrackButton.setVisible (studioDeckVisible);
+    stopTrackButton.setVisible (studioDeckVisible);
+    deckModeBox.setVisible (studioDeckVisible);
+    trackVolLabel.setVisible (studioDeckVisible);
+    trackVolSlider.setVisible (studioDeckVisible);
+    quickTrainVoiceButton.setVisible (studioDeckVisible);
+    exportMixButton.setVisible (studioDeckVisible);
+    resized();
+    repaint();
+}
+
+bool VocalClonerAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::spaceKey)
+    {
+        if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+            return false;
+
+        auto& deck = audioProcessor.getTrackDeck();
+        if (deck.hasTrack())
+        {
+            if (deck.isPlaying())
+                deck.pause();
+            else
+            {
+                audioProcessor.getClipEngine().stopAudition();
+                deck.play();
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 void VocalClonerAudioProcessorEditor::configureRotaryKnob (juce::Slider& slider,
@@ -996,9 +1302,10 @@ void VocalClonerAudioProcessorEditor::timerCallback()
     const bool rec = audioProcessor.isRecording();
     const bool aud = audioProcessor.getClipEngine().isAuditionPlaying();
     const bool busy = audioProcessor.isBusy();
+    const bool trackPlaying = audioProcessor.getTrackDeck().isPlaying();
 
     // Spin the DJ 101 vinyl emblem smoothly while active
-    if (rec || aud || busy)
+    if (rec || aud || busy || trackPlaying)
     {
         vinylAngleRadians += busy ? 0.09f : 0.045f;
         if (vinylAngleRadians > juce::MathConstants<float>::twoPi)
@@ -1007,6 +1314,14 @@ void VocalClonerAudioProcessorEditor::timerCallback()
     }
 
     auditionButton.setButtonText (aud ? "Stop Audition" : "Audition");
+
+    if (studioDeckVisible)
+    {
+        playTrackButton.setButtonText (trackPlaying ? "Pause" : "Play");
+        playTrackButton.setColour (juce::TextButton::buttonColourId,
+                                   trackPlaying ? DJ101LookAndFeel::kElectricBlue : DJ101LookAndFeel::kPanelRaised);
+        trackTimelineView.repaint();
+    }
 
     const auto* clip = audioProcessor.getClipEngine().findClip (audioProcessor.getSelectedClipId());
     float playheadNorm = -1.0f;
@@ -1083,7 +1398,9 @@ void VocalClonerAudioProcessorEditor::paint (juce::Graphics& g)
 
     // Draw section cards
     const int margin = 14;
-    const int bodyTop = 106;
+    const int deckTop = 106;
+    const int deckH = 124;
+    const int bodyTop = studioDeckVisible ? (deckTop + deckH + 10) : deckTop;
     const int footerH = 30;
     const int bodyH = getHeight() - bodyTop - footerH - margin;
     const int leftW = static_cast<int> ((getWidth() - margin * 3) * 0.54f);
@@ -1107,6 +1424,13 @@ void VocalClonerAudioProcessorEditor::paint (juce::Graphics& g)
         g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
         g.drawText (title, rect.getX() + 22, rect.getY() + 8, rect.getWidth() - 32, 18, juce::Justification::centredLeft);
     };
+
+    if (studioDeckVisible)
+    {
+        drawCard ({ margin, deckTop, getWidth() - margin * 2, deckH },
+                  "STUDIO TRACK DECK  (LOAD BEAT OR VOCAL TRACK  |  CLICK TO SCRUB  |  OVERDUB PUNCH-IN)",
+                  DJ101LookAndFeel::kElectricBlue);
+    }
 
     drawCard ({ margin, bodyTop, leftW, bodyH }, "CAPTURE & PUNCH-IN TIMELINE", DJ101LookAndFeel::kElectricBlue);
 
@@ -1133,18 +1457,50 @@ void VocalClonerAudioProcessorEditor::resized()
 
     // Header right controls
     const int knobW = 72;
-    bypassButton.setBounds (w - margin - 82, 34, 82, 26);
-    outputGainLabel.setBounds (w - margin - 86 - knobW, 8, knobW, 14);
-    outputGainSlider.setBounds (w - margin - 86 - knobW, 20, knobW, 70);
-    dryWetLabel.setBounds (w - margin - 86 - knobW * 2 - 6, 8, knobW, 14);
-    dryWetSlider.setBounds (w - margin - 86 - knobW * 2 - 6, 20, knobW, 70);
+    bypassButton.setBounds (w - margin - 88, 20, 88, 26);
+    studioDeckToggle.setBounds (w - margin - 88, 52, 88, 26);
+    outputGainLabel.setBounds (w - margin - 94 - knobW, 8, knobW, 14);
+    outputGainSlider.setBounds (w - margin - 94 - knobW, 20, knobW, 70);
+    dryWetLabel.setBounds (w - margin - 94 - knobW * 2 - 6, 8, knobW, 14);
+    dryWetSlider.setBounds (w - margin - 94 - knobW * 2 - 6, 20, knobW, 70);
 
     const int tunerRight = dryWetSlider.getX() - 14;
-    const int tunerW = std::min (220, std::max (150, tunerRight - 435));
+    const int tunerW = std::min (216, std::max (144, tunerRight - 435));
     tunerView.setBounds (tunerRight - tunerW, 16, tunerW, 64);
 
+    // Standalone Studio Track Deck layout
+    const int deckTop = 106;
+    const int deckH = 124;
+    if (studioDeckVisible)
+    {
+        auto deckInner = juce::Rectangle<int> (margin, deckTop, w - margin * 2, deckH).reduced (12, 8);
+        deckInner.removeFromTop (22);
+
+        auto deckRow = deckInner.removeFromTop (26);
+        loadTrackButton.setBounds (deckRow.removeFromLeft (90));
+        deckRow.removeFromLeft (6);
+        playTrackButton.setBounds (deckRow.removeFromLeft (60));
+        deckRow.removeFromLeft (6);
+        stopTrackButton.setBounds (deckRow.removeFromLeft (54));
+        deckRow.removeFromLeft (8);
+        deckModeBox.setBounds (deckRow.removeFromLeft (132));
+        deckRow.removeFromLeft (10);
+
+        exportMixButton.setBounds (deckRow.removeFromRight (116));
+        deckRow.removeFromRight (6);
+        quickTrainVoiceButton.setBounds (deckRow.removeFromRight (122));
+        deckRow.removeFromRight (10);
+
+        trackVolLabel.setBounds (deckRow.removeFromLeft (60));
+        const int volW = std::min (150, std::max (70, deckRow.getWidth()));
+        trackVolSlider.setBounds (deckRow.removeFromLeft (volW));
+
+        deckInner.removeFromTop (6);
+        trackTimelineView.setBounds (deckInner);
+    }
+
     // Body layout
-    const int bodyTop = 106;
+    const int bodyTop = studioDeckVisible ? (deckTop + deckH + 10) : deckTop;
     const int footerH = 30;
     const int bodyH = h - bodyTop - footerH - margin;
     const int leftW = static_cast<int> ((w - margin * 3) * 0.54f);

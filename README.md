@@ -4,13 +4,18 @@ A cross-platform **JUCE (C++20)** DAW audio plugin for **cloud singing voice clo
 
 ## Features
 - **Multi-Provider Singing Voice Conversion:**
-  - **Kits AI (Recommended for singing):** Lists both your custom cloned voices (`[Clone]`) and Kits' royalty-free singing models via `GET /api/kits/v1/voice-models`, uploads takes via `POST /voice-conversions`, polls job status automatically, and downloads/resamples output to your DAW's sample rate.
+  - **101 Model (Modal RVC v2 — Recommended for studio punch-ins):** Self-hosted serverless GPU RVC v2 backend (RMVPE + ContentVec + FAISS index) with multi-file dry vocal training (`Upload / Train` or `Train 101 Voice`), staged batch uploads, and instant `.pth`/`.index`/`.zip` model installs.
+  - **Kits AI (Singing):** Lists both your custom cloned voices (`[Clone]`) and Kits' royalty-free singing models via `GET /api/kits/v1/voice-models`, uploads takes via `POST /voice-conversions`, polls job status automatically, and downloads/resamples output to your DAW's sample rate.
   - **ElevenLabs Voice Changer v2:** Lists your library & cloned voices (`GET /v1/voices`) and converts via `POST /v1/voice-changer/{voice_id}` with Expressive singing mode, semitone pitch shift, and background noise removal.
-  - **Custom HTTP Endpoint:** Point at any self-hosted **RVC / Seed-VC** server (RunPod, Modal, or local FastAPI) that accepts multipart WAV uploads.
+- **All-in-One Standalone Studio Mode (No DAW Required):**
+  - Open the **DJ 101 VocalCloner** standalone desktop app (or click **Studio Deck** in the header) to get a built-in **Studio Track Deck** at the top of the UI.
+  - **Load Track** (or drag-and-drop any `.wav`/`.mp3`/`.flac`/`.aif` beat or full vocal track), click/drag the waveform timeline to scrub, and press **Spacebar** to play/pause.
+  - Click **Train 101 Voice** right from the Studio Deck to upload multiple dry vocal tracks (10–15 min total) and train your custom **101 Model** singer in one place.
+  - Click **REC / PUNCH** to start the loaded track and record a synced vocal punch-in with **zero backing-track bleed** into the vocal take, auto-tune if needed, clone it, hear it locked to the song in **Mix Over Beat** or **Replace Track** mode, and click **Export Mix WAV** to bounce a 24-bit master WAV.
 - **Optional Built-In Pitch Correction (Off-Key Fixer):**
   - **Offline Formant-Preserving TD-PSOLA** with YIN pitch tracking, median glitch filtering, and unvoiced consonant preservation (`s`, `t`, breaths stay crisp).
   - Choose **Key** (`C`–`B`), **Scale** (Major, Natural/Harmonic Minor, Pentatonic, Dorian, Mixolydian, Chromatic), **Strength**, and **Retune Speed**.
-  - **Preview Pitch Fix** on any recorded/imported take before spending API credits, and automatically tune off-key notes right before uploading to Kits AI or ElevenLabs.
+  - **Preview Pitch Fix** on any recorded/imported take before spending API credits, and automatically tune off-key notes right before uploading to 101 Model, Kits AI, or ElevenLabs.
   - Includes a **Live Pitch Tuner** in the header plus optional **Live Monitor Tune**.
 - **Word-Level Punch-In Timeline Engine:**
   - Lock-free DAW transport capture (**DAW Auto-Punch** arms recording and starts/stops with DAW Play/Stop) or drag-and-drop `.wav`/`.mp3`/`.flac` files.
@@ -63,5 +68,8 @@ Built plugins are output to `build/VocalCloner_artefacts/Release/`:
 - **Windows:** Copy `DJ 101 VocalCloner.vst3` to `C:\Program Files\Common Files\VST3\`
 - **Linux:** Copy `DJ 101 VocalCloner.vst3` to `~/.vst3/`
 
-### Automated Cloud Builds (No Local Dev Tools Needed)
-Push this repository to GitHub and run the **Build DJ 101 VocalCloner** workflow under **Actions** to download ready-to-install macOS (Universal AU + VST3), Windows (VST3), and Linux (VST3) artifacts.
+### One-File Unified Installers (Standalone App + DAW Plugins)
+Every push to GitHub automatically builds **one single installer file per OS** under **Actions → Build DJ 101 VocalCloner** that installs **both** the Standalone Studio App and the DAW plugin(s) in one click:
+- **macOS (`DJ101-VocalCloner-macOS-Universal-Installer.pkg`):** Double-click to install **DJ 101 VocalCloner.app** (`/Applications`), **AU** (`/Library/Audio/Plug-Ins/Components/`), and **VST3** (`/Library/Audio/Plug-Ins/VST3/`) — Universal Apple Silicon + Intel.
+- **Windows (`DJ101-VocalCloner-Windows-Setup.exe`):** Run the setup wizard to install **DJ 101 VocalCloner.exe** (Start Menu + optional Desktop shortcut) and **VST3** (`C:\Program Files\Common Files\VST3\`).
+- **Linux (`DJ101-VocalCloner-Linux-x64-Installer.run`):** Run `./DJ101-VocalCloner-Linux-x64-Installer.run` to install the Standalone Studio App (`~/.local/bin/dj101-vocal-cloner` + app menu icon) and **VST3** (`~/.vst3/`).

@@ -4,6 +4,7 @@
 #include "api/VoiceProvider.h"
 #include "dsp/ClipEngine.h"
 #include "dsp/PitchCorrector.h"
+#include "dsp/TrackDeck.h"
 #include "util/AudioFileIO.h"
 #include "util/SecureSettings.h"
 
@@ -280,6 +281,90 @@ void testApiParsingAndMultipart()
            && CustomHttpClient::deriveBaseUrl ("https://myuser--dj101.modal.run/") == "https://myuser--dj101.modal.run",
            "CustomHttpClient::deriveBaseUrl normalizes Modal endpoint URLs");
 }
+
+void testTrackDeckAndMixdown()
+{
+    const double sr = 44100.0;
+    TrackDeck deck;
+    deck.prepare (sr);
+
+    // Constant 0.4f backing track of 2000 samples
+    juce::AudioBuffer<float> beat (2, 2000);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < 2000; ++i)
+            beat.setSample (ch, i, 0.4f);
+
+    deck.loadTrack ("Test Beat.wav", beat, sr);
+    deck.setTrackGain (1.0f);
+    check (deck.hasTrack() && deck.getLengthInSamples() == 2000,
+           "TrackDeck loads backing track and reports accurate sample length");
+
+    // Test real-time renderBlock + auto-stop at track end
+    deck.play();
+    juce::AudioBuffer<float> out (2, 1200);
+    out.clear();
+    const int64_t pos0 = deck.renderBlock (out, false);
+    check (pos0 == 0 && std::abs (out.getSample (0, 600) - 0.4f) < 1e-5f && deck.getPlayheadSample() == 1200 && deck.isPlaying(),
+           "TrackDeck renders block and advances playhead accurately");
+
+    out.clear();
+    const int64_t pos1 = deck.renderBlock (out, false);
+    check (pos1 == 1200 && std::abs (out.getSample (0, 799) - 0.4f) < 1e-5f && std::abs (out.getSample (0, 900)) < 1e-5f && ! deck.isPlaying(),
+           "TrackDeck pads silence past end and auto-stops at end of track");
+
+    // Set up a converted vocal punch-in clip at [500..1500) with value 0.5f
+    ClipEngine engine;
+    engine.prepare (sr, 512, 2);
+    juce::AudioBuffer<float> dummyDry (2, 1000);
+    dummyDry.clear();
+    const int clipId = engine.addImportedClip ("Standalone Punch-In", dummyDry, sr, 500);
+    engine.setClipFadeMs (clipId, 0.0f, 0.0f);
+
+    auto cloned = std::make_shared<juce::AudioBuffer<float>> (2, 1000);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < 1000; ++i)
+            cloned->setSample (ch, i, 0.5f);
+    engine.setClipConvertedAudio (clipId, cloned, "101 Model");
+
+    // Mode 1: Mix Over Beat (additive: 0.4 + 0.5 = 0.9 inside punch-in, 0.4 outside)
+    deck.setReplaceMode (false);
+    const auto mixAdd = TrackDeck::renderMixdown (deck, engine, 1.0f, 1.0f);
+    check (mixAdd.getNumSamples() == 2000
+           && std::abs (mixAdd.getSample (0, 200) - 0.4f) < 1e-5f
+           && std::abs (mixAdd.getSample (0, 1000) - 0.9f) < 1e-5f
+           && std::abs (mixAdd.getSample (0, 1800) - 0.4f) < 1e-5f,
+           "TrackDeck::renderMixdown layers cloned punch-in over beat in Mix Over Beat mode");
+
+    // Mode 2: Replace Track (replaces 0.4 with 0.5 inside punch-in, keeps 0.4 outside)
+    deck.setReplaceMode (true);
+    const auto mixReplace = TrackDeck::renderMixdown (deck, engine, 1.0f, 1.0f);
+    check (mixReplace.getNumSamples() == 2000
+           && std::abs (mixReplace.getSample (0, 200) - 0.4f) < 1e-5f
+           && std::abs (mixReplace.getSample (0, 1000) - 0.5f) < 1e-5f
+           && std::abs (mixReplace.getSample (0, 1800) - 0.4f) < 1e-5f,
+           "TrackDeck::renderMixdown replaces track with cloned punch-in in Replace Track mode");
+
+    // Zero-bleed overdub recording: captureInputOnly records mic (0.25f) before backing track (0.4f) is mixed
+    engine.startRecording (500, "Zero-Bleed Take");
+    const int recSamples = 8192;
+    juce::AudioBuffer<float> micBuf (2, recSamples);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < recSamples; ++i)
+            micBuf.setSample (ch, i, 0.25f);
+    engine.captureInputOnly (micBuf, true, 500);
+    // Simulate backing track mixed into output buffer after capture
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < recSamples; ++i)
+            micBuf.setSample (ch, i, micBuf.getSample (ch, i) + 0.4f);
+    engine.processAudio (micBuf, true, 500, 1.0f, 1.0f, false, true, true);
+    engine.drainRecordFifo();
+    const int zbId = engine.stopRecordingAndCommitClip();
+    const auto* zbClip = engine.findClip (zbId);
+    check (zbId > 0 && zbClip != nullptr && zbClip->rawAudio != nullptr
+           && zbClip->rawAudio->getNumSamples() == recSamples
+           && std::abs (zbClip->rawAudio->getSample (0, 256) - 0.25f) < 1e-5f,
+           "ClipEngine::captureInputOnly records clean mic take without backing track bleed");
+}
 } // namespace
 
 int main()
@@ -291,6 +376,7 @@ int main()
     testClipEnginePunchInAndCrossfade();
     testAudioFileIoAndSettings();
     testApiParsingAndMultipart();
+    testTrackDeckAndMixdown();
 
     if (gFailures == 0)
     {

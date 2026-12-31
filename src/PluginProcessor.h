@@ -5,6 +5,7 @@
 #include "api/KitsAiClient.h"
 #include "dsp/ClipEngine.h"
 #include "dsp/PitchCorrector.h"
+#include "dsp/TrackDeck.h"
 #include "util/SecureSettings.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -77,7 +78,10 @@ public:
     bool isArmedWaitingForDaw() const { return armedWaitingForDaw.load (std::memory_order_acquire); }
 
     int importAudioFile (const juce::File& file, juce::String& outError);
+    bool loadBackingTrackFile (const juce::File& file, juce::String& outError);
     bool exportClipToWav (int clipId, vocalcloner::AuditionSource source, const juce::File& targetFile, juce::String& outError);
+    bool exportMixdownToWav (const juce::File& targetFile, juce::String& outError);
+    bool isStandaloneMode() const { return wrapperType == wrapperType_Standalone; }
 
     void previewPitchCorrectionAsync (int clipId);
     void convertClipAsync (int clipId);
@@ -114,6 +118,8 @@ public:
 
     vocalcloner::ClipEngine& getClipEngine() { return clipEngine; }
     const vocalcloner::ClipEngine& getClipEngine() const { return clipEngine; }
+    vocalcloner::TrackDeck& getTrackDeck() { return trackDeck; }
+    const vocalcloner::TrackDeck& getTrackDeck() const { return trackDeck; }
     const vocalcloner::LivePitchTelemetry& getLiveTelemetry() const { return liveTelemetry; }
     double getHostSampleRate() const { return currentSampleRate; }
 
@@ -130,6 +136,7 @@ private:
     int currentBlockSize = 512;
 
     vocalcloner::ClipEngine clipEngine;
+    vocalcloner::TrackDeck trackDeck;
     vocalcloner::RealtimePitchProcessor realtimePitch;
     vocalcloner::LivePitchTelemetry liveTelemetry;
 
@@ -151,7 +158,7 @@ private:
     std::atomic<bool> workerBusy { false };
     std::atomic<bool> cancelFlag { false };
 
-    juce::String globalStatusText { "Ready - Arm/Record or drop a WAV to clone with Kits AI or ElevenLabs." };
+    juce::String globalStatusText { "Ready - Load a track, Train 101 Voice, or hit REC / PUNCH to clone with 101 Model, Kits AI, or ElevenLabs." };
     bool globalStatusIsError = false;
 
     // Lifetime guard for async UI callbacks

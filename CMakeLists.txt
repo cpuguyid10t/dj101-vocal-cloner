@@ -36,6 +36,8 @@ add_library(VocalClonerCore STATIC
     src/dsp/PitchCorrector.h
     src/dsp/ClipEngine.cpp
     src/dsp/ClipEngine.h
+    src/dsp/TrackDeck.cpp
+    src/dsp/TrackDeck.h
     src/api/VoiceProvider.h
     src/api/KitsAiClient.cpp
     src/api/KitsAiClient.h

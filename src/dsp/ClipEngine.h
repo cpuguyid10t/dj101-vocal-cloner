@@ -122,7 +122,14 @@ public:
                        int64_t hostTimeInSamples,
                        float dryWetMix,
                        float outputGainLinear,
-                       bool bypassClips);
+                       bool bypassClips,
+                       bool overdubAddMode = false,
+                       bool skipRecordCapture = false);
+
+    /** Captures only the raw input samples into the lock-free recording FIFO (used when overdubbing over a backing track). */
+    void captureInputOnly (const juce::AudioBuffer<float>& inputBuffer,
+                           bool transportIsPlaying,
+                           int64_t transportSamplePos);
 
     int getRecordingLengthSamples() const { return static_cast<int> (stagingChannels.empty() ? 0 : stagingChannels[0].size()); }
 

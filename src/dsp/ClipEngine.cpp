@@ -367,12 +367,48 @@ float ClipEngine::computeEdgeFadeGain (int sampleOffset, int totalLength, int fa
     return gain;
 }
 
+void ClipEngine::captureInputOnly (const juce::AudioBuffer<float>& inputBuffer,
+                                   bool transportIsPlaying,
+                                   int64_t transportSamplePos)
+{
+    const int numSamples = inputBuffer.getNumSamples();
+    const int numChannels = inputBuffer.getNumChannels();
+    if (numSamples <= 0 || numChannels <= 0)
+        return;
+
+    if (! recordingActive.load (std::memory_order_acquire))
+        return;
+
+    bool expected = false;
+    if (recordStartCaptured.compare_exchange_strong (expected, true, std::memory_order_acq_rel))
+    {
+        if (transportIsPlaying)
+            pendingRecordStartSample.store (transportSamplePos, std::memory_order_relaxed);
+    }
+
+    int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
+    recordFifo.prepareToWrite (numSamples, start1, size1, start2, size2);
+
+    const int writeCh = std::min (numChannels, recordRingBuffer.getNumChannels());
+    for (int ch = 0; ch < writeCh; ++ch)
+    {
+        const float* src = inputBuffer.getReadPointer (ch);
+        if (size1 > 0)
+            recordRingBuffer.copyFrom (ch, start1, src, size1);
+        if (size2 > 0)
+            recordRingBuffer.copyFrom (ch, start2, src + size1, size2);
+    }
+    recordFifo.finishedWrite (size1 + size2);
+}
+
 void ClipEngine::processAudio (juce::AudioBuffer<float>& buffer,
                                bool hostIsPlaying,
                                int64_t hostTimeInSamples,
                                float dryWetMix,
                                float outputGainLinear,
-                               bool bypassClips)
+                               bool bypassClips,
+                               bool overdubAddMode,
+                               bool skipRecordCapture)
 {
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
@@ -380,29 +416,8 @@ void ClipEngine::processAudio (juce::AudioBuffer<float>& buffer,
         return;
 
     // 1. Lock-free capture into FIFO while armed/recording
-    if (recordingActive.load (std::memory_order_acquire))
-    {
-        bool expected = false;
-        if (recordStartCaptured.compare_exchange_strong (expected, true, std::memory_order_acq_rel))
-        {
-            if (hostIsPlaying)
-                pendingRecordStartSample.store (hostTimeInSamples, std::memory_order_relaxed);
-        }
-
-        int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
-        recordFifo.prepareToWrite (numSamples, start1, size1, start2, size2);
-
-        const int writeCh = std::min (numChannels, recordRingBuffer.getNumChannels());
-        for (int ch = 0; ch < writeCh; ++ch)
-        {
-            const float* src = buffer.getReadPointer (ch);
-            if (size1 > 0)
-                recordRingBuffer.copyFrom (ch, start1, src, size1);
-            if (size2 > 0)
-                recordRingBuffer.copyFrom (ch, start2, src + size1, size2);
-        }
-        recordFifo.finishedWrite (size1 + size2);
-    }
+    if (! skipRecordCapture)
+        captureInputOnly (buffer, hostIsPlaying, hostTimeInSamples);
 
     // 2. Acquire wait-free snapshot
     const int slotIdx = activeSlotIndex.load (std::memory_order_acquire);
@@ -440,13 +455,12 @@ void ClipEngine::processAudio (juce::AudioBuffer<float>& buffer,
             }
             auditionPosition.store (pos, std::memory_order_relaxed);
         }
-        // 2b. DAW timeline-synced punch-in clip replacement/blending
+        // 2b. Timeline-synced punch-in clip replacement or overdub mixing
         else if (hostIsPlaying && ! snap->timelineClips.empty())
         {
             const int64_t blockStart = hostTimeInSamples;
             const int64_t blockEnd = blockStart + numSamples;
 
-            // Later clips take priority over earlier overlapping punch-ins
             for (const auto& clip : snap->timelineClips)
             {
                 const int clipLen = clip.audio->getNumSamples();
@@ -472,7 +486,10 @@ void ClipEngine::processAudio (juce::AudioBuffer<float>& buffer,
                         const int srcCh = std::min (ch, clipChannels - 1);
                         const float drySample = buffer.getSample (ch, dstIdx);
                         const float wetSample = clip.audio->getSample (srcCh, srcIdx);
-                        buffer.setSample (ch, dstIdx, drySample * (1.0f - blend) + wetSample * blend);
+                        const float mixed = overdubAddMode
+                                                ? (drySample + wetSample * blend)
+                                                : (drySample * (1.0f - blend) + wetSample * blend);
+                        buffer.setSample (ch, dstIdx, mixed);
                     }
                 }
             }

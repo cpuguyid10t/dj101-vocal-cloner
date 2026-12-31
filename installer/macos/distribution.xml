@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>DJ 101 VocalCloner</title>
+    <organization>com.dj101</organization>
+    <domains enable_localSystem="true"/>
+    <options customize="allow" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+
+    <choices-outline>
+        <line choice="choice_standalone"/>
+        <line choice="choice_vst3"/>
+        <line choice="choice_au"/>
+    </choices-outline>
+
+    <choice id="choice_standalone"
+            title="Standalone Studio App"
+            description="Installs DJ 101 VocalCloner.app into /Applications so you can load tracks, train 101 Model voices, and punch in without a DAW."
+            selected="true">
+        <pkg-ref id="com.dj101.vocalcloner.standalone"/>
+    </choice>
+
+    <choice id="choice_vst3"
+            title="VST3 Plugin"
+            description="Installs DJ 101 VocalCloner.vst3 into /Library/Audio/Plug-Ins/VST3 for Ableton, FL Studio, Cubase, Reaper, and Studio One."
+            selected="true">
+        <pkg-ref id="com.dj101.vocalcloner.vst3"/>
+    </choice>
+
+    <choice id="choice_au"
+            title="Audio Unit (AU) Plugin"
+            description="Installs DJ 101 VocalCloner.component into /Library/Audio/Plug-Ins/Components for Logic Pro, GarageBand, and Ableton."
+            selected="true">
+        <pkg-ref id="com.dj101.vocalcloner.au"/>
+    </choice>
+
+    <pkg-ref id="com.dj101.vocalcloner.standalone" version="1.0.0">standalone.pkg</pkg-ref>
+    <pkg-ref id="com.dj101.vocalcloner.vst3" version="1.0.0">vst3.pkg</pkg-ref>
+    <pkg-ref id="com.dj101.vocalcloner.au" version="1.0.0">au.pkg</pkg-ref>
+</installer-gui-script>
